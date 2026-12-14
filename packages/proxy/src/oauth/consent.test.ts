@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLIENT_ID, REDIRECT_URI, RESOURCE, clientRow, createPrismaMock, getPath, postEmpty, postForm, startRouterApp, type RouterApp } from "../test-helpers/oauth-harness.js";
 import { cookieClient, csrfFrom, type CookieClient } from "../test-helpers/http.js";
 import { bindBrowser, bindRouter } from "../test-helpers/fix-f-bind.js";
@@ -23,6 +23,7 @@ vi.mock("../resource-registry.js", async () => {
   return { ...base, lookupResourceServer: (id: string) => (id === target.identifier ? target : base.lookupResourceServer(id)) };
 });
 vi.mock("../clients/cimd.js", () => ({ resolveClient: vi.fn() }));
+vi.mock("../crypto/signing-keys.js", () => ({ signLinkState: vi.fn(async (c: { jti: string }) => `signed-state.${c.jti}`) }));
 
 import { prisma } from "../db.js";
 import { resolveClient } from "../clients/cimd.js";
@@ -53,7 +54,7 @@ function flowRow(over: Record<string, unknown> = {}) {
     shownClaims,
     shownDelegations,
     handle: "h1", clientId: CLIENT_ID, resource: RESOURCE, scopes: ["read"], redirectUri: REDIRECT_URI, state: "st", codeChallenge: "c".repeat(43),
-    codeChallengeMethod: "S256", flowType: "oauth", subject: "u1", requireFreshLogin: false, expiresAt: new Date(Date.now() + 60_000), ...over,
+    codeChallengeMethod: "S256", flowType: "oauth", subject: "u1", requireFreshLogin: false, expiresAt: new Date(Date.now() + 60_000), createdAt: new Date(), approvedAt: null, linkNonce: null, flowRef: "ref1", ...over,
   };
 }
 const deviceFlow = (over: Record<string, unknown> = {}) => flowRow({ flowType: "device", redirectUri: DEVICE_FLOW_REDIRECT_URI_SENTINEL, state: "ABCD2345", ...over });
@@ -980,5 +981,185 @@ describe("delegations (token exchange on the user's behalf)", () => {
     await submit({ action: "deny" });
     expect(upserts()).toEqual([]);
     expect(m("grant", "upsert")).not.toHaveBeenCalled();
+  });
+});
+
+// T23: the link hook. A server with a linkUrl gets the user redirected there
+// after Approve; the code/grant wait for the link step (link.ts).
+describe("link hook", () => {
+  const LINK_URL = "https://backend.example.test/link?tenant=a";
+  const csp = (r: { headers: Headers }) => r.headers.get("content-security-policy");
+  const server = async () => (await import("../resource-registry.js")).lookupResourceServer(RESOURCE) as unknown as { linkUrl: string | null; linkPolicy: string };
+  beforeEach(async () => {
+    const s = await server();
+    s.linkUrl = LINK_URL;
+    s.linkPolicy = "required";
+  });
+  afterEach(async () => {
+    const s = await server();
+    s.linkUrl = null;
+  });
+
+  it("without a linkUrl, approve behaves as before: code issued, no state", async () => {
+    (await server()).linkUrl = null;
+    const r = await submit();
+    expect(r.status).toBe(302);
+    expect(new URL(r.headers.get("location")!).searchParams.get("code")).toBeTruthy();
+    expect(m("authCode", "create")).toHaveBeenCalledTimes(1);
+  });
+
+  it("with a linkUrl, approve redirects to it with a state, issues no code and writes no grant", async () => {
+    const r = await submit();
+    expect(r.status).toBe(302);
+    const loc = new URL(r.headers.get("location")!);
+    expect(loc.origin + loc.pathname).toBe("https://backend.example.test/link");
+    expect(loc.searchParams.get("tenant")).toBe("a");
+    expect(loc.searchParams.get("state")).toMatch(/^signed-state\./);
+    expect(loc.searchParams.get("code")).toBeNull();
+    expect(m("authCode", "create")).not.toHaveBeenCalled();
+    expect(m("grant", "upsert")).not.toHaveBeenCalled();
+    expect(m("authorizationRequest", "deleteMany")).not.toHaveBeenCalled();
+    expect(m("authorizationRequest", "updateMany").mock.calls.at(-1)![0].data).toMatchObject({ approvedAt: expect.any(Date), linkNonce: expect.any(String) });
+  });
+
+  it("a device flow's approve passes the device_code expiry as the cap", async () => {
+    const expiresAt = new Date(Date.now() + 120_000);
+    m("authorizationRequest", "findUnique").mockResolvedValue(deviceFlow());
+    m("deviceCode", "findFirst").mockResolvedValue({ expiresAt });
+    const r = await submit();
+    expect(r.status).toBe(302);
+    expect(r.headers.get("location")).toContain("https://backend.example.test/link");
+    expect(m("authorizationRequest", "updateMany").mock.calls.at(-1)![0].data.expiresAt).toEqual(expiresAt);
+    expect(m("deviceCode", "updateMany")).not.toHaveBeenCalled();
+  });
+
+  it("a second consent POST after approval is refused and starts nothing", async () => {
+    const client = await boundClient();
+    const page = await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch);
+    const csrf = csrfFrom(page.text);
+    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ approvedAt: new Date(), linkNonce: "n1" }));
+    m("authorizationRequest", "updateMany").mockClear();
+    const r = await postForm(app.baseUrl, "/oauth/consent", { flow: "h1", action: "approve", csrf_token: csrf }, client.fetch);
+    expect(r.status).toBe(400);
+    expect(r.text).toContain("already been used");
+    expect(m("authorizationRequest", "updateMany")).not.toHaveBeenCalled();
+    expect(m("authCode", "create")).not.toHaveBeenCalled();
+    expect(m("grant", "upsert")).not.toHaveBeenCalled();
+  });
+
+  it("the consent GET after approval does not render the form", async () => {
+    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ approvedAt: new Date() }));
+    const r = await consentGet();
+    expect(r.status).toBe(400);
+    expect(r.text).toContain("already been used");
+    expect(r.text).not.toContain("consent-form");
+  });
+
+  it("the consent page's form-action names the redirect_uri origin and the linkUrl origin", async () => {
+    const r = await consentGet();
+    expect(csp(r)).toContain("form-action 'self' https://client.example.test https://backend.example.test;");
+  });
+
+  it("the device consent page's form-action names only the linkUrl origin", async () => {
+    m("authorizationRequest", "findUnique").mockResolvedValue(deviceFlow());
+    const r = await consentGet();
+    expect(csp(r)).toContain("form-action 'self' https://backend.example.test;");
+    expect(csp(r)).not.toContain("device");
+  });
+
+  it("without a linkUrl the consent page's form-action is unchanged", async () => {
+    (await server()).linkUrl = null;
+    const r = await consentGet();
+    expect(csp(r)).toContain("form-action 'self' https://client.example.test;");
+    expect(csp(r)).not.toContain("backend.example.test");
+  });
+
+  it("approve still re-validates before linking (client denylisted)", async () => {
+    const client = await boundClient();
+    const page = await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch);
+    resolve.mockResolvedValue(null as never);
+    const r = await postForm(app.baseUrl, "/oauth/consent", { flow: "h1", action: "approve", csrf_token: csrfFrom(page.text) }, client.fetch);
+    expect(r.status).toBe(400);
+    expect(m("authorizationRequest", "updateMany")).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ linkNonce: expect.anything() }) }));
+  });
+
+  /** Runs completeApprovedFlow (the link step's "done" hook) on `row`, with nothing from the browser. */
+  async function runComplete(row: Record<string, unknown>) {
+    const { completeApprovedFlow } = await import("./consent.js");
+    const { Router } = await import("express");
+    const router = Router();
+    router.get("/__complete", async (_req, res) => completeApprovedFlow(res, row as never));
+    const inner = await startRouterApp(router, bindRouter);
+    try {
+      return await getPath(inner.baseUrl, "/__complete");
+    } finally {
+      await inner.close();
+    }
+  }
+
+  it("completeApprovedFlow issues the code and upserts the grant pinned to what the page showed", async () => {
+    shownClaims = ["email"];
+    const r = await runComplete(flowRow({ shownClaims: ["email"], approvedAt: new Date() }));
+    expect(r.status).toBe(302);
+    expect(new URL(r.headers.get("location")!).searchParams.get("code")).toBeTruthy();
+    expect(m("grant", "upsert")).toHaveBeenCalledTimes(1);
+  });
+
+  describe("completeApprovedFlow re-validates after the link step", () => {
+    const approved = (over: Record<string, unknown> = {}) => flowRow({ approvedAt: new Date(), ...over });
+    const nothingMinted = () => {
+      expect(m("authCode", "create")).not.toHaveBeenCalled();
+      expect(m("grant", "upsert")).not.toHaveBeenCalled();
+    };
+
+    it("refuses a client denylisted meanwhile", async () => {
+      resolve.mockResolvedValue(null as never);
+      const r = await runComplete(approved());
+      expect(r.status).toBe(400);
+      expect(r.text).toContain("could not be verified");
+      nothingMinted();
+    });
+
+    it("refuses a server removed meanwhile", async () => {
+      const r = await runComplete(approved({ resource: "https://gone.example.test" }));
+      expect(r.status).toBe(400);
+      expect(r.text).toContain("no longer registered");
+      nothingMinted();
+    });
+
+    it("refuses a scope whose group the user has since lost", async () => {
+      m("user", "findUnique").mockResolvedValue({ lastKnownClaims: { groups: [] } });
+      const r = await runComplete(approved({ scopes: ["ops"] }));
+      expect(r.status).toBe(400);
+      expect(r.text).toContain("not permitted to grant ops");
+      nothingMinted();
+    });
+
+    it("refuses a scope that now needs a fresh sign-in the flow never had", async () => {
+      const r = await runComplete(approved({ scopes: ["root"], requireFreshLogin: false }));
+      expect(r.status).toBe(400);
+      expect(r.text).toContain("needs a fresh sign-in");
+      nothingMinted();
+    });
+  });
+
+  it("a device flow whose device_code is gone cannot start a link: error, nothing updated", async () => {
+    m("authorizationRequest", "findUnique").mockResolvedValue(deviceFlow());
+    m("deviceCode", "findFirst").mockResolvedValue(null);
+    const r = await submit();
+    expect(r.status).toBe(400);
+    expect(r.text).toContain("already been used or has expired");
+    expect(m("authorizationRequest", "updateMany")).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ linkNonce: expect.anything() }) }));
+  });
+
+  it("approving to the link step re-issues the flow-binding cookie to last as long as the request's new expiry", async () => {
+    const client = await boundClient();
+    const page = await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch);
+    const r = await postForm(app.baseUrl, "/oauth/consent", { flow: "h1", action: "approve", csrf_token: csrfFrom(page.text) }, client.fetch);
+    expect(r.status).toBe(302);
+    const maxAge = Number(/flow_binding=[^;]*;[^]*?Max-Age=(\d+)/i.exec(r.headers.get("set-cookie") ?? "")?.[1]);
+    // Re-set at approval time, so the clock restarts: it must outlive the request's new expiry (10 minutes out).
+    const newExpiry = (m("authorizationRequest", "updateMany").mock.calls.at(-1)![0].data.expiresAt as Date).getTime();
+    expect(maxAge * 1000).toBeGreaterThanOrEqual(newExpiry - Date.now() - 2_000);
   });
 });

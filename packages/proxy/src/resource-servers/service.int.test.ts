@@ -1,13 +1,13 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("./metadata.js", () => ({ fetchResourceMetadata: vi.fn() }));
+vi.mock("./metadata.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("./metadata.js")>()), fetchResourceMetadata: vi.fn() }));
 
 import { prisma } from "../db.js";
 import { isRegisteredResource, loadRegistry, lookupResourceServer } from "../resource-registry.js";
 import { pendingFingerprint } from "./metadata-changes.js";
 import { refreshDueResourceServers } from "./refresh-job.js";
 import { fetchResourceMetadata } from "./metadata.js";
-import { acceptPendingMetadata, approveResourceServer, getResourceServer, refreshMetadata, removeResourceServer, ResourceServerError, setScopePolicy, updateResourceServer } from "./service.js";
+import { acceptPendingMetadata, approveResourceServer, getResourceServer, refreshMetadata, removeResourceServer, ResourceServerError, setLinkConfig, setScopePolicy, updateResourceServer } from "./service.js";
 import { disconnectDb, truncateAll } from "../test-helpers/db.js";
 import { seedClient, seedGrant, seedRefreshToken, seedResourceServer, seedUser } from "../test-helpers/seed.js";
 
@@ -36,7 +36,7 @@ afterAll(disconnectDb);
 describe("resource server service", () => {
   it("approve fetches, stores the snapshot, registers the server and writes an audit row", async () => {
     fetchMock.mockResolvedValue({ metadata: meta([{ name: "read" }, { name: "admin", shortLived: true }]), expiresAt: inAnHour });
-    await approveResourceServer({ identifier: ID, internal: false, releaseClaims: ["email"] }, "cli");
+    await approveResourceServer({ identifier: ID, internal: false, releaseClaims: ["email"], fingerprint: pendingFingerprint(meta([{ name: "read" }, { name: "admin", shortLived: true }])) }, "cli");
 
     const server = lookupResourceServer(ID)!;
     expect(server).toMatchObject({ name: "Example", releaseClaims: ["email"] });
@@ -51,7 +51,7 @@ describe("resource server service", () => {
 
   it("a failed fetch approves nothing", async () => {
     fetchMock.mockRejectedValue(new Error("resource mismatch"));
-    await expect(approveResourceServer({ identifier: ID, internal: false, releaseClaims: [] }, "cli")).rejects.toThrow(/resource mismatch/);
+    await expect(approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: pendingFingerprint(meta([{ name: "read" }])) }, "cli")).rejects.toThrow(/resource mismatch/);
     expect(await prisma.resourceServer.count()).toBe(0);
     expect(await prisma.adminAuditLog.count()).toBe(0);
     expect(isRegisteredResource(ID)).toBe(false);
@@ -59,7 +59,7 @@ describe("resource server service", () => {
 
   it("policy tightens the joined view, with before/after audit rows", async () => {
     fetchMock.mockResolvedValue({ metadata: meta([{ name: "read" }, { name: "admin" }]), expiresAt: inAnHour });
-    await approveResourceServer({ identifier: ID, internal: false, releaseClaims: [] }, "cli");
+    await approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: pendingFingerprint(meta([{ name: "read" }, { name: "admin" }])) }, "cli");
 
     await setScopePolicy(ID, "admin", { shortLived: true, requireGroups: ["ops"], descriptionOverride: "Run the place" }, "cli");
     const admin = lookupResourceServer(ID)!.scopes.find((s) => s.name === "admin")!;
@@ -173,8 +173,8 @@ describe("resource server service", () => {
   it("two concurrent approvals of one identifier: one wins, the other is told it is already approved", async () => {
     fetchMock.mockResolvedValue({ metadata: meta([{ name: "read" }]), expiresAt: inAnHour });
     const results = await Promise.allSettled([
-      approveResourceServer({ identifier: ID, internal: false, releaseClaims: [] }, "cli"),
-      approveResourceServer({ identifier: ID, internal: false, releaseClaims: [] }, "cli"),
+      approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: pendingFingerprint(meta([{ name: "read" }])) }, "cli"),
+      approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: pendingFingerprint(meta([{ name: "read" }])) }, "cli"),
     ]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     const failure = results.find((r): r is PromiseRejectedResult => r.status === "rejected")!;
@@ -366,6 +366,25 @@ describe("metadata changes that widen access wait for the operator", () => {
     await refreshMetadata(ID);
     await expect(acceptPendingMetadata(ID, reviewed, "user:u1")).rejects.toBeInstanceOf(ResourceServerError);
     expect(issuable().map((x) => x[0])).toEqual(["read"]);
+  });
+
+  it("accepting a dropped link_url is refused while the policy is required, and works once it is optional", async () => {
+    const LINK = "https://mcp.example.test/link";
+    const before = await row();
+    await prisma.resourceServer.update({ where: { identifier: ID }, data: { metadata: { ...(before.metadata as object), linkUrl: LINK }, linkUrl: LINK, linkPolicy: "required" } });
+    fetched([{ name: "read" }]);
+    await refreshMetadata(ID);
+    const { pending } = await getResourceServer(ID);
+    expect(pending!.changes).toEqual([{ kind: "link-url-changed", from: LINK, to: null }]);
+
+    await expect(acceptPendingMetadata(ID, pending!.fingerprint, "user:u1")).rejects.toThrow(/policy to optional/);
+    const unchanged = await row();
+    expect(unchanged).toMatchObject({ linkUrl: LINK, linkPolicy: "required" });
+    expect(unchanged.pendingMetadata).not.toBeNull();
+
+    await setLinkConfig(ID, { linkPolicy: "optional" }, "user:u1");
+    await acceptPendingMetadata(ID, pending!.fingerprint, "user:u1");
+    expect(await row()).toMatchObject({ linkUrl: null, linkPolicy: "optional", pendingMetadata: null });
   });
 
   it("policy can set freshSignIn, which also makes the scope short-lived in the registry", async () => {

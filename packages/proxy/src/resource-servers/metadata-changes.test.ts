@@ -21,6 +21,31 @@ const doc = (scopes: DeclaredScope[], over: Partial<ResourceMetadata> = {}): Res
 
 const A = doc([scope("read"), scope("admin", { stepUp: true, shortLived: true }), scope("root", { stepUp: true, shortLived: true, freshSignIn: true })]);
 
+describe("link_url", () => {
+  const L1 = "https://mcp.example.test/link";
+  const L2 = "https://mcp.example.test/link2";
+  it.each([
+    ["added", undefined, L1],
+    ["changed", L1, L2],
+    ["removed", L1, undefined],
+  ])("%s is a change the operator must approve", (_l, from, to) => {
+    const a = doc(A.scopes, from ? { linkUrl: from } : {});
+    const b = doc(A.scopes, to ? { linkUrl: to } : {});
+    expect(pendingChanges(a, b)).toEqual([{ kind: "link-url-changed", from: from ?? null, to: to ?? null }]);
+    expect(widens(a, b)).toBe(true);
+    expect(pendingFingerprint(a)).not.toBe(pendingFingerprint(b));
+  });
+  it("an unchanged link_url is no change, and a document without one keeps its old fingerprint shape", () => {
+    expect(pendingChanges(doc(A.scopes, { linkUrl: L1 }), doc(A.scopes, { linkUrl: L1 }))).toEqual([]);
+    expect(pendingChanges(A, doc(A.scopes))).toEqual([]);
+  });
+  it("mergeMetadata keeps the approved link_url and never takes the candidate's", () => {
+    expect(mergeMetadata(doc(A.scopes, { linkUrl: L1 }), doc(A.scopes, { linkUrl: L2 })).linkUrl).toBe(L1);
+    expect(mergeMetadata(A, doc(A.scopes, { linkUrl: L2 }))).not.toHaveProperty("linkUrl");
+    expect(mergeMetadata(doc(A.scopes, { linkUrl: L1 }), A).linkUrl).toBe(L1);
+  });
+});
+
 describe("widens / pendingChanges", () => {
   it("an identical document does not widen", () => {
     expect(widens(A, doc(A.scopes))).toBe(false);

@@ -37,6 +37,15 @@ describe("contentSecurityPolicyAllowingFormTarget (the policy for a page whose f
     expect(contentSecurityPolicyAllowingFormTarget("javascript:alert(1)")).toBe(CONTENT_SECURITY_POLICY);
   });
 
+  it("widens by several targets, deduplicated, skipping unusable ones", () => {
+    const widened = contentSecurityPolicyAllowingFormTarget("https://backend.example.test/link?x=1", "https://client.example.test/cb", "https://backend.example.test/other", "javascript:alert(1)");
+    expect(widened).toBe(CONTENT_SECURITY_POLICY.replace("form-action 'self'", "form-action 'self' https://backend.example.test https://client.example.test"));
+  });
+
+  it("is the base policy when no target is usable", () => {
+    expect(contentSecurityPolicyAllowingFormTarget()).toBe(CONTENT_SECURITY_POLICY);
+  });
+
   it("base policy keeps form-action 'self' only", () => {
     expect(CONTENT_SECURITY_POLICY).toContain("form-action 'self';");
   });

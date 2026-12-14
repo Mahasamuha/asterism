@@ -7,7 +7,7 @@ vi.mock("../config.js", () => ({ config: { logLevel: "silent" } }));
 vi.mock("../clients/safe-fetch.js", () => ({ safeFetchJson: h.safeFetchJson, SafeFetchError: class extends Error {} }));
 vi.mock("../clients/trust-policy.js", () => ({ isDenylisted: vi.fn(), assignTrustLevel: vi.fn() }));
 
-import { fetchResourceMetadata, protectedResourceMetadataUrl, ResourceMetadataError, validateResourceMetadata } from "./metadata.js";
+import { fetchResourceMetadata, linkUrlOriginWarning, parseLinkUrl, protectedResourceMetadataUrl, ResourceMetadataError, validateResourceMetadata } from "./metadata.js";
 
 const ID = "https://relay.example/mcp";
 const ISSUER = "https://asterism.example";
@@ -128,6 +128,43 @@ describe("validateResourceMetadata", () => {
     );
     it("accepts ordinary non-ASCII text", () => {
       expect(ok({ resource_name: "Étoile ☆ 星" }).resourceName).toBe("Étoile ☆ 星");
+    });
+  });
+
+  describe("link_url", () => {
+    it("is absent by default and read when valid", () => {
+      expect(ok()).not.toHaveProperty("linkUrl");
+      expect(ok({ link_url: "https://relay.example/link?x=1" }).linkUrl).toBe("https://relay.example/link?x=1");
+      expect(ok({ link_url: "https://relay.example:443/link" }).linkUrl).toBe("https://relay.example:443/link");
+    });
+    // Invalid rejects the document, like resource_name does.
+    it.each([
+      ["http", "http://relay.example/link"],
+      ["port 8443", "https://relay.example:8443/link"],
+      ["credentials", "https://user:pw@relay.example/link"],
+      ["fragment", "https://relay.example/link#x"],
+      ["empty fragment", "https://relay.example/link#"],
+      ["relative", "/link"],
+      ["not a url", "not a url"],
+      ["empty", ""],
+      ["too long", "https://relay.example/" + "a".repeat(2048)],
+      ["control character", "https://relay.example/a\u0007b"],
+      ["non-string", 5],
+      ["null", null],
+    ])("rejects %s", (_l, v) => bad({ link_url: v }, /link_url/));
+    it("rejects a link_url on the issuer's own origin", () => {
+      bad({ link_url: `${ISSUER}/consent` }, /must not point at this authorization server/);
+      expect(() => parseLinkUrl(`${ISSUER}/x`, ISSUER, "The link URL")).toThrow(/The link URL must not point at this authorization server/);
+      expect(parseLinkUrl("https://asterism.example.other/x", ISSUER)).toBe("https://asterism.example.other/x");
+    });
+    it("linkUrlOriginWarning flags a different origin only", () => {
+      expect(linkUrlOriginWarning(ID, "https://relay.example/link")).toBeNull();
+      expect(linkUrlOriginWarning(ID, null)).toBeNull();
+      expect(linkUrlOriginWarning(ID, "https://accounts.other.example/link")).toMatch(/accounts\.other\.example.*relay\.example/);
+      expect(linkUrlOriginWarning(ID, "https://sub.relay.example/link")).not.toBeNull();
+    });
+    it("parseLinkUrl names the field it was given", () => {
+      expect(() => parseLinkUrl("http://x.example", ISSUER, "The link URL")).toThrow(/The link URL must be an https/);
     });
   });
 

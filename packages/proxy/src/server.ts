@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import cookieParser from "cookie-parser";
 import { createLogger } from "./logger.js";
+import { runWithRequestContext } from "./request-context.js";
 import { errorBoundary } from "./error-boundary.js";
 import { config } from "./config.js";
 import { loadRegistry } from "./resource-registry.js";
@@ -14,7 +15,8 @@ import { discoveryRouter } from "./oauth/discovery.js";
 import { authorizeRouter } from "./oauth/authorize.js";
 import { tokenRouter } from "./oauth/token.js";
 import { deviceRouter } from "./oauth/device.js";
-import { consentRouter } from "./oauth/consent.js";
+import { consentRouter, completeApprovedFlow, denyApprovedFlow } from "./oauth/consent.js";
+import { createLinkRouter } from "./oauth/link.js";
 import { grantsRouter } from "./oauth/grants.js";
 import { adminRouter } from "./admin/router.js";
 import { getOidcConfig } from "./identity/oidc.js";
@@ -39,12 +41,19 @@ app.set("views", path.join(__dirname, "views"));
 // Request id and security headers come first so they are also set on responses
 // produced by the body parsers' own errors (malformed JSON, oversized body).
 app.use((req: Request, res: Response, next: NextFunction) => {
-  const raw = req.headers["x-request-id"] as string | undefined;
-  // Strip non-printable ASCII and clamp length to prevent log injection.
-  const id = raw ? raw.replace(/[^\x20-\x7E]/g, "").slice(0, 64) || randomUUID() : randomUUID();
+  // The id is always ours: an inbound X-Request-Id is attacker-controlled, so it is never
+  // the reference shown to users or the key support greps for. Its sanitised form (printable
+  // ASCII, clamped to 64) is logged once, as clientRequestId, for correlating with a caller's trace.
+  const id = randomUUID();
   (req as Request & { id: string }).id = id;
   res.set("X-Request-Id", id);
-  next();
+  res.locals["requestReference"] = id;
+  runWithRequestContext({ requestId: id }, () => {
+    const raw = req.headers["x-request-id"];
+    const clientRequestId = typeof raw === "string" ? raw.replace(/[^\x20-\x7E]/g, "").slice(0, 64) : "";
+    if (clientRequestId) log.info({ clientRequestId }, "Request carried an X-Request-Id");
+    next();
+  });
 });
 
 // The policy (and the per-page widening of form-action on the consent and
@@ -110,6 +119,7 @@ app.use(authorizeRouter);
 app.use(tokenRouter);
 app.use(deviceRouter);
 app.use(consentRouter);
+app.use(createLinkRouter({ complete: completeApprovedFlow, deny: denyApprovedFlow }));
 app.use(grantsRouter);
 app.use(adminRouter);
 // Mounted only when OIDC is actually enabled — otherwise /oauth/callback should

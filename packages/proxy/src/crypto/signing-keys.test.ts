@@ -13,9 +13,9 @@ vi.mock("../config.js", () => ({ config: { issuerUrl: "https://as.example.test",
 vi.mock("../db.js", () => ({ prisma: { signingKey: { findFirst: h.findFirst, create: h.create, findMany: h.findMany, update: h.update, deleteMany: h.deleteMany }, $transaction: h.transaction } }));
 
 import { Prisma } from "../generated/prisma/client.js";
-import { decodeProtectedHeader, SignJWT } from "jose";
+import { decodeJwt, decodeProtectedHeader, SignJWT } from "jose";
 import { makeEs256Key } from "../test-helpers/keys.js";
-import { AccessTokenVerificationError, ensureActiveSigningKey, getJwks, rotateSigningKey, signJwt, verifyOwnAccessToken } from "./signing-keys.js";
+import { AccessTokenVerificationError, LinkStateVerificationError, ensureActiveSigningKey, getJwks, rotateSigningKey, signJwt, signLinkState, verifyOwnAccessToken, verifyOwnLinkState } from "./signing-keys.js";
 
 const p2002 = () => new Prisma.PrismaClientKnownRequestError("unique", { code: "P2002", clientVersion: "test" });
 
@@ -190,5 +190,88 @@ describe("verifyOwnAccessToken", () => {
     await expect(verifyOwnAccessToken("not-a-jwt")).rejects.toThrow(AccessTokenVerificationError);
     h.findMany.mockResolvedValueOnce([]);
     await expect(verifyOwnAccessToken("not-a-jwt")).rejects.not.toThrow(/not-a-jwt/);
+  });
+});
+
+describe("link state", () => {
+  const AUD = "https://mcp.example.test";
+  const claims = { sub: "u1", aud: AUD, jti: "j1", ttlMs: 600_000 };
+
+  async function signedBy(key: Awaited<ReturnType<typeof makeEs256Key>>) {
+    h.findFirst.mockResolvedValueOnce({ kid: key.kid, privateJwk: key.privateJwk });
+    return signLinkState(claims);
+  }
+
+  it("round-trips with the link-state+jwt typ and the expected claims", async () => {
+    const key = await makeEs256Key("active");
+    const state = await signedBy(key);
+    expect(decodeProtectedHeader(state)).toMatchObject({ typ: "link-state+jwt", alg: "ES256", kid: "active" });
+    h.findMany.mockResolvedValueOnce([{ publicJwk: key.publicJwk }]);
+    expect(await verifyOwnLinkState(state)).toEqual({ sub: "u1", aud: AUD, jti: "j1" });
+  });
+
+  it("verifies with a retired key still in the JWKS", async () => {
+    const retired = await makeEs256Key("retired");
+    const active = await makeEs256Key("active");
+    const state = await signedBy(retired);
+    h.findMany.mockResolvedValueOnce([{ publicJwk: active.publicJwk }, { publicJwk: retired.publicJwk }]);
+    expect(await verifyOwnLinkState(state)).toMatchObject({ jti: "j1" });
+  });
+
+  it("rejects an expired state and garbage", async () => {
+    const key = await makeEs256Key("k");
+    h.findFirst.mockResolvedValueOnce({ kid: key.kid, privateJwk: key.privateJwk });
+    const expired = await new SignJWT({ iss: "https://as.example.test", sub: "u1", aud: AUD, jti: "j" })
+      .setProtectedHeader({ alg: "ES256", kid: key.kid, typ: "link-state+jwt" })
+      .setExpirationTime(Math.floor(Date.now() / 1000) - 10)
+      .sign(key.privateKey);
+    h.findMany.mockResolvedValueOnce([{ publicJwk: key.publicJwk }]);
+    await expect(verifyOwnLinkState(expired)).rejects.toBeInstanceOf(LinkStateVerificationError);
+    h.findMany.mockResolvedValueOnce([]);
+    await expect(verifyOwnLinkState("not-a-jwt")).rejects.toBeInstanceOf(LinkStateVerificationError);
+  });
+
+  /** A link-state JWT with the given claims, signed by `key` with the right typ and the right issuer unless overridden. */
+  async function craft(key: Awaited<ReturnType<typeof makeEs256Key>>, claims: Record<string, unknown>) {
+    const jwt = await new SignJWT({ iss: "https://as.example.test", sub: "u1", aud: AUD, jti: "j1", ...claims })
+      .setProtectedHeader({ alg: "ES256", kid: key.kid, typ: "link-state+jwt" })
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(key.privateKey);
+    h.findMany.mockResolvedValueOnce([{ publicJwk: key.publicJwk }]);
+    return jwt;
+  }
+
+  it.each([
+    ["another issuer", { iss: "https://evil.example.test" }, /iss/i],
+    ["no sub", { sub: undefined }, /sub is missing/],
+    ["no jti", { jti: undefined }, /jti is missing/],
+    ["an array aud", { aud: [AUD, "https://other.test"] }, /aud must be a single string/],
+  ])("rejects a state with %s", async (_n, claims, message) => {
+    const key = await makeEs256Key("k");
+    const jwt = await craft(key, claims);
+    const err = await verifyOwnLinkState(jwt).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LinkStateVerificationError);
+    expect((err as Error).message).toMatch(message);
+  });
+
+  it("lives for the requested time, rounded up to a whole second", async () => {
+    const key = await makeEs256Key("active");
+    h.findFirst.mockResolvedValueOnce({ kid: key.kid, privateJwk: key.privateJwk });
+    const state = await signLinkState({ ...claims, ttlMs: 90_500 });
+    const { exp, iat } = decodeJwt(state);
+    expect(exp! - iat!).toBe(Math.ceil(90_500 / 1000));
+  });
+
+  it("is not accepted as an access token, nor an access token as link state", async () => {
+    const key = await makeEs256Key("k");
+    const state = await signedBy(key);
+    h.findMany.mockResolvedValueOnce([{ publicJwk: key.publicJwk }]);
+    await expect(verifyOwnAccessToken(state)).rejects.toBeInstanceOf(AccessTokenVerificationError);
+
+    h.findFirst.mockResolvedValueOnce({ kid: key.kid, privateJwk: key.privateJwk });
+    const access = await signJwt({ iss: "https://as.example.test", sub: "u1", aud: AUD, jti: "j1", client_id: "c1" }, 60);
+    h.findMany.mockResolvedValueOnce([{ publicJwk: key.publicJwk }]);
+    await expect(verifyOwnLinkState(access)).rejects.toBeInstanceOf(LinkStateVerificationError);
   });
 });

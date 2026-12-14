@@ -8,6 +8,7 @@ import { createLogger } from "../logger.js";
 const log = createLogger("signing-keys");
 
 const ALG = "ES256";
+const ACCESS_TOKEN_TYP = "at+jwt";
 
 // How long a retired key's public JWK stays published in JWKS after rotation.
 // Must comfortably exceed the longest access token lifetime (15 minutes,
@@ -139,8 +140,12 @@ export async function getJwks(): Promise<{ keys: JWK[] }> {
 
 /** Low-level signing primitive: signs `payload` with the active key. Callers (T14's
  * token endpoint in particular) are responsible for constructing the payload itself,
- * including the single-string `aud` requirement in §5. */
-export async function signJwt(payload: JWTPayload, expiresIn: string | number): Promise<string> {
+ * including the single-string `aud` requirement in §5.
+ *
+ * `typ` is the JWT header type and defaults to the access token's `at+jwt`
+ * (RFC 9068). A caller minting anything else must pass its own, so the token
+ * cannot be presented as an access token (see signLinkState). */
+export async function signJwt(payload: JWTPayload, expiresIn: string | number, typ: string = ACCESS_TOKEN_TYP): Promise<string> {
   const key = await getSigningKeyForSigning();
   const privateKey = await importJWK(key.privateJwk, ALG);
   // jose's setExpirationTime() treats a bare number as an ABSOLUTE Unix
@@ -150,10 +155,9 @@ export async function signJwt(payload: JWTPayload, expiresIn: string | number): 
   // normalize a number to jose's own relative-duration string form first.
   const jwtExpiresIn = typeof expiresIn === "number" ? `${expiresIn}s` : expiresIn;
   return new SignJWT(payload)
-    // typ per RFC 9068 §2.1, so a JWT minted for another purpose by this issuer
-    // can't be presented as an access token. Every caller of this function signs
-    // access tokens (via mintAccessToken).
-    .setProtectedHeader({ alg: ALG, kid: key.kid, typ: "at+jwt" })
+    // typ per RFC 9068 §2.1 (default at+jwt), so a JWT minted for another purpose
+    // by this issuer can't be presented as an access token, nor the reverse.
+    .setProtectedHeader({ alg: ALG, kid: key.kid, typ })
     .setIssuedAt()
     .setExpirationTime(jwtExpiresIn)
     .sign(privateKey);
@@ -170,23 +174,27 @@ export class AccessTokenVerificationError extends Error {
 
 const nonEmptyString = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
-/** Verifies an access token this proxy signed (e.g. an RFC 8693 subject token)
- * against exactly the key set getJwks() publishes, so a token verifies here for as
- * long as it would at a resource server. Checks signature, typ, iss and exp, then
- * the claims mintAccessToken always sets. No clock tolerance: the same process
- * minted it, and the exchange caps its lifetime by this exp.
- *
- * Reads the key set from the database on every call (signing-keys has no key cache). */
+/** Verifies a JWT this proxy signed with the given `typ` against exactly the key
+ * set getJwks() publishes (so keys in their rotation grace period still verify).
+ * Checks signature, typ, iss and exp. No clock tolerance: the same process minted it.
+ * Throws jose's errors; callers wrap them. Reads the key set from the database on every call. */
+async function verifyOwnJwt(token: string, typ: string): Promise<JWTPayload> {
+  const jwks = createLocalJWKSet(await getJwks());
+  const { payload } = await jwtVerify(token, jwks, {
+    issuer: config.issuerUrl,
+    algorithms: [ALG],
+    typ,
+    requiredClaims: ["exp"],
+  });
+  if (typeof payload.exp !== "number") throw new Error("exp is not a number");
+  return payload;
+}
+
+/** Verifies an access token this proxy signed (e.g. an RFC 8693 subject token),
+ * then checks the claims mintAccessToken always sets. */
 export async function verifyOwnAccessToken(token: string): Promise<JWTPayload> {
   try {
-    const jwks = createLocalJWKSet(await getJwks());
-    const { payload } = await jwtVerify(token, jwks, {
-      issuer: config.issuerUrl,
-      algorithms: [ALG],
-      typ: "at+jwt",
-      requiredClaims: ["exp"],
-    });
-    if (typeof payload.exp !== "number") throw new AccessTokenVerificationError("exp is not a number");
+    const payload = await verifyOwnJwt(token, ACCESS_TOKEN_TYP);
     if (!nonEmptyString(payload.sub)) throw new AccessTokenVerificationError("sub is missing");
     if (!nonEmptyString(payload["client_id"])) throw new AccessTokenVerificationError("client_id is missing");
     if (!nonEmptyString(payload.aud)) throw new AccessTokenVerificationError("aud must be a single string");
@@ -195,5 +203,43 @@ export async function verifyOwnAccessToken(token: string): Promise<JWTPayload> {
     if (err instanceof AccessTokenVerificationError) throw err;
     // jose messages describe the failed check ("exp" claim timestamp check failed), not the token.
     throw new AccessTokenVerificationError(err instanceof Error ? err.message : "verification failed");
+  }
+}
+
+const LINK_STATE_TYP = "link-state+jwt";
+
+/** The link state is not a valid, unexpired link-state JWT signed by this issuer. */
+export class LinkStateVerificationError extends Error {
+  constructor(reason: string) {
+    super(`link state rejected: ${reason}`);
+    this.name = "LinkStateVerificationError";
+  }
+}
+
+export interface LinkState {
+  sub: string;
+  aud: string;
+  jti: string;
+}
+
+/** Signs the `state` handed to a resource server's link URL. `sub` is the user,
+ * `aud` the resource identifier, `jti` the nonce stored on the flow. */
+export async function signLinkState(claims: { sub: string; aud: string; jti: string; ttlMs: number }): Promise<string> {
+  const { sub, aud, jti, ttlMs } = claims;
+  return signJwt({ iss: config.issuerUrl, sub, aud, jti }, `${Math.ceil(ttlMs / 1000)}s`, LINK_STATE_TYP);
+}
+
+/** Verifies a link state this proxy signed. */
+export async function verifyOwnLinkState(state: string): Promise<LinkState> {
+  try {
+    const payload = await verifyOwnJwt(state, LINK_STATE_TYP);
+    const { sub, jti, aud } = payload;
+    if (!nonEmptyString(sub)) throw new LinkStateVerificationError("sub is missing");
+    if (!nonEmptyString(jti)) throw new LinkStateVerificationError("jti is missing");
+    if (!nonEmptyString(aud)) throw new LinkStateVerificationError("aud must be a single string");
+    return { sub, aud, jti };
+  } catch (err) {
+    if (err instanceof LinkStateVerificationError) throw err;
+    throw new LinkStateVerificationError(err instanceof Error ? err.message : "verification failed");
   }
 }

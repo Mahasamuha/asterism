@@ -1,6 +1,7 @@
 import { randomBytes, createHash } from "node:crypto";
 import { Router, Request, Response } from "express";
 import { prisma } from "../db.js";
+import { setFlowRef } from "../request-context.js";
 import { config } from "../config.js";
 import { clearSignedCookie } from "../cookies.js";
 import { createLogger } from "../logger.js";
@@ -282,7 +283,8 @@ async function startDeviceConsent(req: Request, res: Response, rawCode: string):
   // As in /oauth/authorize: a fresh-sign-in scope forces a re-authentication.
   const fresh = requestsFreshSignIn(lookupResourceServer(entry.resource), entry.scopes);
   const handle = randomBytes(24).toString("hex");
-  await prisma.authorizationRequest.create({
+  const created = await prisma.authorizationRequest.create({
+    select: { flowRef: true },
     data: {
       handle,
       flowType: "device",
@@ -296,6 +298,7 @@ async function startDeviceConsent(req: Request, res: Response, rawCode: string):
       expiresAt: entry.expiresAt,
     },
   });
+  setFlowRef(created.flowRef);
   bindFlow(req, res, handle);
   clearSignedCookie(res, "csrf_device");
 

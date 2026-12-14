@@ -10,6 +10,11 @@
           <% if (c.freshSignIn) { %><span class="tag">fresh sign-in</span><% } else if (c.stepUp) { %><span class="tag">step-up</span><% } else if (c.shortLived) { %><span class="tag">short-lived</span><% } %></li>
         <% } else if (c.kind === 'flag-removed') { %>
         <li>Scope <code><%= c.scope %></code> is no longer <%= c.flag === 'step_up' ? 'step-up' : c.flag === 'short_lived' ? 'short-lived' : 'fresh sign-in' %> (it was before).</li>
+        <% } else if (c.kind === 'link-url-changed') { %>
+        <li>Link URL (where users are sent after consent to link an account) <%= !c.to ? 'removed' : !c.from ? 'added' : 'changed' %>.
+          <br><span class="eyebrow">was</span> <%= c.from || 'none' %><br><span class="eyebrow">now</span> <%= c.to || 'none' %>
+          <% if (s.pending.linkWarning) { %><br><strong>Warning:</strong> <%= s.pending.linkWarning %><% } %>
+          <br><span class="muted">Accepting sets the stored link URL to the new value. Review that the address belongs to this server.</span></li>
         <% } else { %>
         <li>Scope <code><%= c.scope %></code> has a new description. Consent shows the declared text unless you override it below.<br>
           <span class="eyebrow">was</span> <%= c.from %><br><span class="eyebrow">now</span> <%= c.to %></li>
@@ -46,6 +51,23 @@
         <label class="inline"><input type="checkbox" name="internal"<%= s.internal ? ' checked' : '' %>> Internal (private-network addresses allowed)</label>
       </div>
       <div class="actions"><button type="submit">save</button></div>
+    </form>
+
+    <h2>Account linking</h2>
+    <form method="POST" action="/admin/resource-servers/<%= s.id %>/link" class="card">
+      <input type="hidden" name="csrf_token" value="<%= csrfToken %>">
+      <p class="muted">After a user consents, asterism sends the browser to the link URL so they can link an account on this server. Only this stored value is ever used; a <code>link_url</code> the server publishes is applied only when you accept it above.
+        Current: <% if (s.linkUrl) { %><code><%= s.linkUrl %></code><% } else { %>none<% } %>, policy <strong><%= s.linkPolicy %></strong>.
+        Published by the server: <% if (s.publishedLinkUrl) { %><code><%= s.publishedLinkUrl %></code><% } else { %>none<% } %>.</p>
+      <% if (s.linkWarning) { %><p><strong>Warning:</strong> <%= s.linkWarning %></p><% } %>
+      <label for="link_url">Link URL (https, default port; empty means no link step)</label>
+      <input id="link_url" name="link_url" type="text" value="<%= linkForm.linkUrl %>" maxlength="2048">
+      <label for="link_policy">Policy</label>
+      <select id="link_policy" name="link_policy">
+        <option value="optional"<%= linkForm.linkPolicy === 'optional' ? ' selected' : '' %>>optional (the user may continue without linking)</option>
+        <option value="required"<%= linkForm.linkPolicy === 'required' ? ' selected' : '' %>>required (the user must link to get a code)</option>
+      </select>
+      <div class="actions"><button type="submit">save link settings</button></div>
     </form>
 
     <h2>Scopes</h2>

@@ -30,11 +30,15 @@ function boundHashes(req: Request): string[] {
 }
 
 /** Marks `handle` as started by this browser. Keeps only the most recent
- * MAX_BOUND_FLOWS flows so the cookie stays small. */
-export function bindFlow(req: Request, res: Response, handle: string): void {
+ * MAX_BOUND_FLOWS flows so the cookie stays small. The cookie lives for
+ * FLOW_BINDING_TTL_MS, or `minLifetimeMs` if longer (a flow that outlives the
+ * default, such as one waiting on a link step). The lifetime is per cookie, so
+ * it also applies to the other bound flows' hashes; each flow's own server-side
+ * expiry still bounds its use. */
+export function bindFlow(req: Request, res: Response, handle: string, minLifetimeMs = 0): void {
   const hashes = boundHashes(req).filter((h) => h !== hashHandle(handle));
   hashes.push(hashHandle(handle));
-  setSignedCookie(res, FLOW_BINDING_COOKIE, hashes.slice(-MAX_BOUND_FLOWS).join(","), { sameSite: "lax", maxAge: FLOW_BINDING_TTL_MS });
+  setSignedCookie(res, FLOW_BINDING_COOKIE, hashes.slice(-MAX_BOUND_FLOWS).join(","), { sameSite: "lax", maxAge: Math.max(FLOW_BINDING_TTL_MS, minLifetimeMs) });
 }
 
 /** True only if this browser holds a valid binding cookie for `handle`. */

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../resource-servers/metadata.js", () => ({ fetchResourceMetadata: vi.fn() }));
+vi.mock("../resource-servers/metadata.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../resource-servers/metadata.js")>()), fetchResourceMetadata: vi.fn() }));
 
 import { prisma } from "../db.js";
 import { fetchResourceMetadata } from "../resource-servers/metadata.js";
@@ -97,11 +97,15 @@ describe("admin UI", () => {
 
     const preview = await post(jar, "/admin/resource-servers/new", "/admin/resource-servers/preview", { identifier: ID, internal: "on" });
     expect(preview.status).toBe(200);
-    expect(await preview.text()).toContain("Use the relay");
+    const previewPage = await preview.text();
+    expect(previewPage).toContain("Use the relay");
+    // Approve carries the fingerprint of what the preview showed (C3).
+    const fingerprint = /name="fingerprint" value="([^"]+)"/.exec(previewPage)?.[1];
+    expect(fingerprint).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledWith(ID, expect.objectContaining({ internal: true }));
     expect(await prisma.resourceServer.count()).toBe(0);
 
-    const approve = await post(jar, "/admin/resource-servers/new", "/admin/resource-servers/approve", { identifier: ID, internal: "on", display_name: "Relay", release_claims: "groups" });
+    const approve = await post(jar, "/admin/resource-servers/new", "/admin/resource-servers/approve", { identifier: ID, internal: "on", display_name: "Relay", release_claims: "groups", fingerprint: fingerprint! });
     expect(approve.status).toBe(302);
     const row = await prisma.resourceServer.findUniqueOrThrow({ where: { identifier: ID } });
     expect(row).toMatchObject({ displayName: "Relay", internal: true, releaseClaims: ["groups"], approvedBy: `user:${userId}` });

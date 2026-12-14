@@ -18,7 +18,7 @@ import { isRegisteredResource } from "../resource-registry.js";
 const log = createLogger("token");
 
 // RFC 7636 §4.1 code_verifier: 43-128 unreserved characters.
-const CODE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
+export const CODE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
 
 export const tokenRouter: Router = Router();
 

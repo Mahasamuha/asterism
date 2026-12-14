@@ -37,6 +37,7 @@ It was extracted from the authorization server in [Constellation](https://github
   - The device authorization grant. Every client's metadata `grant_types` must include `urn:ietf:params:oauth:grant-type:device_code` to use it (CIMD documents must declare it); registered clients cannot use it.
   - `private_key_jwt` client authentication.
   - RFC 8693 token exchange, so an MCP server can act for a user against an upstream resource server. It needs an operator policy and the user's consent; see [docs/token-exchange.md](docs/token-exchange.md).
+  - An account-linking hook: a resource server can publish a `link_url`, and once an operator approves it, users are sent there after consent to link their backend account before the client gets its code. It is `optional` or `required` per server; see [docs/link-hook.md](docs/link-hook.md).
   - Consent per (user, client, resource).
   - Revocation through `/grants` and RFC 7009.
 - **Short-lived JWTs.** Access tokens last 15 minutes, or 5 minutes when a granted scope is marked short-lived (operator policy per scope; currently `admin`). Exchanged tokens last at most 5 minutes and never outlive the token they were exchanged from. Signing uses ES256, with key rotation built in.
@@ -117,6 +118,7 @@ Inside the container, use `asterism-cli` with the same subcommands, for example 
 Further reading:
 - [docs/key-rotation.md](docs/key-rotation.md): the signing-key rotation runbook.
 - [docs/token-exchange.md](docs/token-exchange.md): on-behalf-of token exchange for proxying MCP servers (actors, policies, the actor contract).
+- [docs/link-hook.md](docs/link-hook.md): account linking during Connect (the `link_url` contract for modules, operator approval and policy, logs and request references).
 - [docs/testing.md](docs/testing.md): running the test suite.
 
 ## Development

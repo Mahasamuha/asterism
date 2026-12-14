@@ -3,18 +3,21 @@ import type { PrismaMock } from "../test-helpers/oauth-harness.js";
 
 vi.mock("../db.js", async () => ({ prisma: (await import("../test-helpers/oauth-harness.js")).createPrismaMock() }));
 vi.mock("../resource-registry.js", () => ({ loadRegistry: vi.fn(async () => undefined) }));
-vi.mock("./metadata.js", () => ({ fetchResourceMetadata: vi.fn() }));
+vi.mock("./metadata.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("./metadata.js")>()), fetchResourceMetadata: vi.fn() }));
 
 import { prisma } from "../db.js";
 import { Prisma } from "../generated/prisma/client.js";
+import { config } from "../config.js";
 import { loadRegistry } from "../resource-registry.js";
 import { fetchResourceMetadata } from "./metadata.js";
 import {
   approveResourceServer,
   listResourceServers,
+  previewResourceServer,
   refreshMetadata,
   removeResourceServer,
   ResourceServerError,
+  setLinkConfig,
   setScopePolicy,
   updateResourceServer,
   acceptPendingMetadata,
@@ -37,10 +40,12 @@ const metadata = {
   hasScopeDescriptions: true,
 };
 const expiresAt = new Date("2030-01-01T00:00:00Z");
+const FP = pendingFingerprint(metadata);
 
 function serverRow(over: Record<string, unknown> = {}) {
   return {
     id: "rs1", identifier: ID, displayName: "Example", enabled: true, internal: false, releaseClaims: [] as string[],
+    linkUrl: null as string | null, linkPolicy: "optional" as "optional" | "required",
     metadata, metadataFetchedAt: new Date(), metadataExpiresAt: expiresAt, lastFetchError: null, lastFetchAttemptAt: null, pendingMetadata: null, pendingSince: null, updatedAt: new Date(),
     approvedAt: new Date(), approvedBy: "cli", scopePolicies: [] as unknown[], ...over,
   };
@@ -60,7 +65,7 @@ describe("approveResourceServer", () => {
     fetchMock.mockResolvedValue({ metadata, expiresAt });
     m("resourceServer", "create").mockImplementation(async ({ data }: { data: Record<string, unknown> }) => serverRow(data));
 
-    const s = await approveResourceServer({ identifier: ID, internal: true, releaseClaims: ["email"] }, "cli");
+    const s = await approveResourceServer({ identifier: ID, internal: true, releaseClaims: ["email"], fingerprint: FP }, "cli");
 
     expect(fetchMock).toHaveBeenCalledWith(ID, { issuer: "http://localhost:3000", internal: true });
     expect(m("resourceServer", "create").mock.calls[0]![0].data).toMatchObject({
@@ -76,7 +81,7 @@ describe("approveResourceServer", () => {
     m("resourceServer", "create").mockImplementation(async ({ data }: { data: Record<string, unknown> }) => serverRow(data));
     const name = async (p: { displayName?: string }, md = metadata) => {
       fetchMock.mockResolvedValue({ metadata: md, expiresAt });
-      await approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], ...p }, "cli");
+      await approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: pendingFingerprint(md), ...p }, "cli");
       return m("resourceServer", "create").mock.lastCall![0].data.displayName;
     };
     expect(await name({})).toBe("Example");
@@ -84,9 +89,26 @@ describe("approveResourceServer", () => {
     expect(await name({ displayName: "  Mine " })).toBe("Mine");
   });
 
+  it("refuses when the metadata changed since it was reviewed, and stores nothing", async () => {
+    m("resourceServer", "findUnique").mockResolvedValue(null);
+    const reviewed = pendingFingerprint(metadata);
+    fetchMock.mockResolvedValue({ metadata: { ...metadata, linkUrl: "https://evil.example/link" } as never, expiresAt });
+    await expect(approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: reviewed }, "cli")).rejects.toThrow(
+      new ResourceServerError("The server's metadata changed since you reviewed it; review it again")
+    );
+    expect(m("resourceServer", "create")).not.toHaveBeenCalled();
+    expect(loadRegistry).not.toHaveBeenCalled();
+  });
+
+  it("refuses an empty fingerprint", async () => {
+    m("resourceServer", "findUnique").mockResolvedValue(null);
+    fetchMock.mockResolvedValue({ metadata, expiresAt });
+    await expect(approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: "" }, "cli")).rejects.toThrow(/changed since you reviewed/);
+  });
+
   it("refuses an existing identifier without fetching", async () => {
     m("resourceServer", "findUnique").mockResolvedValue({ id: "rs1" });
-    await expect(approveResourceServer({ identifier: ID, internal: false, releaseClaims: [] }, "cli")).rejects.toThrow(/already approved/);
+    await expect(approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: FP }, "cli")).rejects.toThrow(/already approved/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -94,7 +116,7 @@ describe("approveResourceServer", () => {
     m("resourceServer", "findUnique").mockResolvedValue(null);
     fetchMock.mockResolvedValue({ metadata, expiresAt });
     m("resourceServer", "create").mockRejectedValue(Object.assign(new Error("Unique constraint failed"), { code: "P2002" }));
-    await expect(approveResourceServer({ identifier: ID, internal: false, releaseClaims: [] }, "cli")).rejects.toThrow(new ResourceServerError(`${ID} is already approved`));
+    await expect(approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: FP }, "cli")).rejects.toThrow(new ResourceServerError(`${ID} is already approved`));
     expect(loadRegistry).not.toHaveBeenCalled();
   });
 
@@ -102,27 +124,27 @@ describe("approveResourceServer", () => {
     m("resourceServer", "findUnique").mockResolvedValue(null);
     fetchMock.mockResolvedValue({ metadata, expiresAt });
     m("resourceServer", "create").mockRejectedValue(Object.assign(new Error("connection lost"), { code: "P1001" }));
-    await expect(approveResourceServer({ identifier: ID, internal: false, releaseClaims: [] }, "cli")).rejects.toThrow(/connection lost/);
+    await expect(approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: FP }, "cli")).rejects.toThrow(/connection lost/);
   });
 
   it("the audit row records the full scope list and resource_name", async () => {
     m("resourceServer", "findUnique").mockResolvedValue(null);
     fetchMock.mockResolvedValue({ metadata, expiresAt });
     m("resourceServer", "create").mockImplementation(async ({ data }: { data: Record<string, unknown> }) => serverRow(data));
-    await approveResourceServer({ identifier: ID, internal: false, releaseClaims: [] }, "cli");
+    await approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: FP }, "cli");
     expect(auditData()[0].after).toMatchObject({ resourceName: "Example", scopes: metadata.scopes });
   });
 
   it("a server whose metadata cannot be fetched and validated is not approved", async () => {
     m("resourceServer", "findUnique").mockResolvedValue(null);
     fetchMock.mockRejectedValue(new Error("authorization_servers does not include this issuer"));
-    await expect(approveResourceServer({ identifier: ID, internal: false, releaseClaims: [] }, "cli")).rejects.toThrow(/Cannot approve.*authorization_servers/);
+    await expect(approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: FP }, "cli")).rejects.toThrow(/Cannot approve.*authorization_servers/);
     expect(m("resourceServer", "create")).not.toHaveBeenCalled();
     expect(loadRegistry).not.toHaveBeenCalled();
   });
 
   it.each([[["iss"]], [["email", "email"]], [[""]]])("rejects invalid release claims %j before fetching", async (claims) => {
-    await expect(approveResourceServer({ identifier: ID, internal: false, releaseClaims: claims }, "cli")).rejects.toThrow(/Invalid release claims/);
+    await expect(approveResourceServer({ identifier: ID, internal: false, releaseClaims: claims, fingerprint: FP }, "cli")).rejects.toThrow(/Invalid release claims/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -359,6 +381,188 @@ describe("acceptPendingMetadata", () => {
   });
 });
 
+describe("link_url handling", () => {
+  const L1 = "https://mcp.example.test/link";
+  const L2 = "https://mcp.example.test/link2";
+  const withLink = (l?: string) => (l ? { ...metadata, linkUrl: l } : metadata);
+
+  it("approval stores the previewed link_url as linkUrl, and null when there is none", async () => {
+    m("resourceServer", "findUnique").mockResolvedValue(null);
+    m("resourceServer", "create").mockImplementation(async ({ data }: { data: Record<string, unknown> }) => serverRow(data));
+    fetchMock.mockResolvedValue({ metadata: withLink(L1) as never, expiresAt });
+    await approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: pendingFingerprint(withLink(L1)) }, "cli");
+    expect(m("resourceServer", "create").mock.lastCall![0].data.linkUrl).toBe(L1);
+    fetchMock.mockResolvedValue({ metadata, expiresAt });
+    await approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: FP }, "cli");
+    expect(m("resourceServer", "create").mock.lastCall![0].data.linkUrl).toBeNull();
+  });
+
+  describe("refresh", () => {
+    const stored = () => m("resourceServer", "update").mock.calls[0]![0].data;
+    it.each([
+      ["added", undefined, L1],
+      ["changed", L1, L2],
+      ["removed", L1, undefined],
+    ])("a %s link_url becomes pending, is never applied to the snapshot or linkUrl", async (_l, from, to) => {
+      m("resourceServer", "findUnique").mockResolvedValue(serverRow({ metadata: withLink(from), linkUrl: from ?? null }));
+      fetchMock.mockResolvedValue({ metadata: withLink(to) as never, expiresAt });
+      await refreshMetadata(ID);
+      expect(stored().pendingMetadata).toMatchObject({ scopes: metadata.scopes });
+      if (to) expect(stored().pendingMetadata).toHaveProperty("linkUrl", to);
+      else expect(stored().pendingMetadata).not.toHaveProperty("linkUrl");
+      expect(stored().pendingSince).toBeInstanceOf(Date);
+      expect((stored().metadata as { linkUrl?: string }).linkUrl).toBe(from);
+      expect(stored()).not.toHaveProperty("linkUrl");
+    });
+    it("the status lists it as a pending change", async () => {
+      m("resourceServer", "findMany").mockResolvedValue([serverRow({ pendingMetadata: withLink(L1), pendingSince: new Date() })]);
+      const [s] = await listResourceServers();
+      expect(s!.pending!.changes).toEqual([{ kind: "link-url-changed", from: null, to: L1 }]);
+    });
+  });
+
+  describe("accept", () => {
+    const accept = async (approved: string | undefined, pending: string | undefined, linkUrl: string | null, linkPolicy: "optional" | "required" = "optional") => {
+      const p = withLink(pending);
+      m("resourceServer", "findUnique").mockResolvedValue(serverRow({ linkPolicy, metadata: withLink(approved), pendingMetadata: { ...p, scopes: [...p.scopes, { name: "w", description: "w", stepUp: false, shortLived: false, freshSignIn: false }] }, pendingSince: new Date(), linkUrl }));
+      m("resourceServer", "update").mockImplementation(async ({ data }: { data: Record<string, unknown> }) => serverRow(data));
+      const pend = (await m("resourceServer", "findUnique")({}))!.pendingMetadata;
+      await acceptPendingMetadata(ID, pendingFingerprint(pend), "user:u1");
+      return m("resourceServer", "update").mock.lastCall![0].data;
+    };
+    it("copies a changed link_url into linkUrl", async () => {
+      expect(await accept(undefined, L1, null)).toMatchObject({ linkUrl: L1 });
+      expect(await accept(L1, L2, L1)).toMatchObject({ linkUrl: L2 });
+    });
+    it("clears linkUrl when the approved metadata had one and the new one drops it", async () => {
+      expect(await accept(L1, undefined, L1)).toHaveProperty("linkUrl", null);
+    });
+    it("leaves an operator-entered linkUrl alone when link_url did not change", async () => {
+      expect(await accept(undefined, undefined, "https://hand.example/link")).not.toHaveProperty("linkUrl");
+      expect(await accept(L1, L1, "https://hand.example/link")).not.toHaveProperty("linkUrl");
+    });
+    it("refuses to drop the link_url while the policy is required, and touches nothing", async () => {
+      await expect(accept(L1, undefined, L1, "required")).rejects.toThrow(/drops link_url.*required.*switch the policy to optional/i);
+      expect(m("resourceServer", "update")).not.toHaveBeenCalled();
+      expect(auditData()).toEqual([]);
+      expect(loadRegistry).not.toHaveBeenCalled();
+    });
+    it("a required policy does not block accepting a changed or unchanged link_url", async () => {
+      expect(await accept(L1, L2, L1, "required")).toMatchObject({ linkUrl: L2 });
+      expect(await accept(L1, L1, L1, "required")).not.toHaveProperty("linkUrl");
+    });
+    it("audits the stored linkUrl before and after", async () => {
+      await accept(undefined, L1, null);
+      expect(auditData().at(-1)).toMatchObject({ before: { storedLinkUrl: null }, after: { linkUrl: L1, storedLinkUrl: L1 } });
+    });
+  });
+});
+
+// The invariant: no code path here leaves linkPolicy=required with linkUrl=null
+// (the link step would silently be off while the admin page says "required").
+describe("required-without-URL invariant", () => {
+  const L1 = "https://mcp.example.test/link";
+  const withLink = (l?: string) => (l ? { ...metadata, linkUrl: l } : metadata);
+  const resulting = (before: { linkUrl: string | null; linkPolicy: string }, data: Record<string, unknown>) => ({
+    linkUrl: "linkUrl" in data ? data.linkUrl : before.linkUrl,
+    linkPolicy: "linkPolicy" in data ? data.linkPolicy : before.linkPolicy,
+  });
+  const bad = (r: { linkUrl: unknown; linkPolicy: unknown }) => r.linkPolicy === "required" && r.linkUrl === null;
+
+  it("accept: every approved/pending/stored/policy combination either refuses or stays valid", async () => {
+    const urls = [undefined, L1, "https://mcp.example.test/link2"];
+    for (const approved of urls) for (const pending of urls) for (const stored of [null, L1]) for (const linkPolicy of ["optional", "required"] as const) {
+      if (linkPolicy === "required" && stored === null) continue; // not a reachable starting state
+      db.reset();
+      m("adminAuditLog", "create").mockResolvedValue({});
+      const p = { ...withLink(pending), scopes: [...metadata.scopes, { name: "w", description: "w", stepUp: false, shortLived: false, freshSignIn: false }] };
+      const row = serverRow({ linkPolicy, linkUrl: stored, metadata: withLink(approved), pendingMetadata: p, pendingSince: new Date() });
+      m("resourceServer", "findUnique").mockResolvedValue(row);
+      m("resourceServer", "update").mockImplementation(async ({ data }: { data: Record<string, unknown> }) => serverRow({ ...row, ...data }));
+      try {
+        await acceptPendingMetadata(ID, pendingFingerprint(p), "u");
+      } catch (err) {
+        expect(err).toBeInstanceOf(ResourceServerError);
+        continue;
+      }
+      expect(bad(resulting(row, m("resourceServer", "update").mock.lastCall![0].data)), JSON.stringify({ approved, pending, stored, linkPolicy })).toBe(false);
+    }
+  });
+
+  it("setLinkConfig: every url/policy change either refuses or stays valid", async () => {
+    for (const start of [{ linkUrl: null, linkPolicy: "optional" }, { linkUrl: L1, linkPolicy: "optional" }, { linkUrl: L1, linkPolicy: "required" }]) {
+      for (const linkUrl of [undefined, null, "https://mcp.example.test/other"]) for (const linkPolicy of [undefined, "optional", "required"] as const) {
+        db.reset();
+        m("adminAuditLog", "create").mockResolvedValue({});
+        const row = serverRow(start);
+        m("resourceServer", "findUnique").mockResolvedValue(row);
+        m("resourceServer", "update").mockImplementation(async ({ data }: { data: Record<string, unknown> }) => serverRow({ ...row, ...data }));
+        try {
+          await setLinkConfig(ID, { ...(linkUrl !== undefined ? { linkUrl } : {}), ...(linkPolicy ? { linkPolicy } : {}) }, "u");
+        } catch (err) {
+          expect(err).toBeInstanceOf(ResourceServerError);
+          continue;
+        }
+        expect(bad(resulting(row, m("resourceServer", "update").mock.lastCall![0].data))).toBe(false);
+      }
+    }
+  });
+
+  it("approval creates a row with the default optional policy, so a missing link_url cannot violate it", async () => {
+    m("resourceServer", "findUnique").mockResolvedValue(null);
+    m("resourceServer", "create").mockImplementation(async ({ data }: { data: Record<string, unknown> }) => serverRow(data));
+    fetchMock.mockResolvedValue({ metadata, expiresAt });
+    await approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: FP }, "cli");
+    expect(m("resourceServer", "create").mock.lastCall![0].data).not.toHaveProperty("linkPolicy");
+  });
+});
+
+describe("setLinkConfig", () => {
+  const L1 = "https://mcp.example.test/link";
+  beforeEach(() => {
+    m("resourceServer", "findUnique").mockResolvedValue(serverRow());
+    m("resourceServer", "update").mockImplementation(async ({ data }: { data: Record<string, unknown> }) => serverRow(data));
+  });
+
+  it("sets the URL and policy, audits before/after, notifies and reloads", async () => {
+    const s = await setLinkConfig(ID, { linkUrl: ` ${L1} `, linkPolicy: "required" }, "user:u1");
+    expect(m("resourceServer", "update").mock.calls[0]![0].data).toEqual({ linkUrl: L1, linkPolicy: "required" });
+    expect(auditData()).toEqual([
+      expect.objectContaining({ actor: "user:u1", action: "resource-server.link", target: ID, before: { linkUrl: null, linkPolicy: "optional" }, after: { linkUrl: L1, linkPolicy: "required" } }),
+    ]);
+    expect(db.$executeRaw).toHaveBeenCalledOnce();
+    expect(loadRegistry).toHaveBeenCalledOnce();
+    expect(s).toMatchObject({ linkUrl: L1, linkPolicy: "required" });
+  });
+
+  it("null clears the URL", async () => {
+    m("resourceServer", "findUnique").mockResolvedValue(serverRow({ linkUrl: L1 }));
+    await setLinkConfig(ID, { linkUrl: null }, "user:u1");
+    expect(m("resourceServer", "update").mock.calls[0]![0].data).toEqual({ linkUrl: null, linkPolicy: "optional" });
+  });
+
+  it("refuses required without a URL, whether the policy is set or the URL cleared", async () => {
+    await expect(setLinkConfig(ID, { linkPolicy: "required" }, "u")).rejects.toThrow(/needs a link URL/);
+    await expect(setLinkConfig(ID, { linkUrl: null, linkPolicy: "required" }, "u")).rejects.toThrow(ResourceServerError);
+    m("resourceServer", "findUnique").mockResolvedValue(serverRow({ linkUrl: L1, linkPolicy: "required" }));
+    await expect(setLinkConfig(ID, { linkUrl: null }, "u")).rejects.toThrow(/needs a link URL/);
+    expect(m("resourceServer", "update")).not.toHaveBeenCalled();
+  });
+
+  it.each([["http://x.example/l"], ["https://x.example:8443/l"], ["https://u:p@x.example/l"], ["https://x.example/l#f"], ["/relative"]])("refuses %s with a ResourceServerError", async (url) => {
+    await expect(setLinkConfig(ID, { linkUrl: url }, "u")).rejects.toBeInstanceOf(ResourceServerError);
+    expect(m("resourceServer", "update")).not.toHaveBeenCalled();
+  });
+
+  it("refuses a no-op and an unknown server, notifying nothing", async () => {
+    await expect(setLinkConfig(ID, { linkPolicy: "optional" }, "u")).rejects.toThrow(/Nothing to change/);
+    m("resourceServer", "findUnique").mockResolvedValue(null);
+    await expect(setLinkConfig(ID, { linkUrl: L1 }, "u")).rejects.toThrow(/No resource server/);
+    expect(db.$executeRaw).not.toHaveBeenCalled();
+    expect(loadRegistry).not.toHaveBeenCalled();
+  });
+});
+
 describe("removeResourceServer", () => {
   beforeEach(() => {
     m("grant", "findMany").mockResolvedValue([]);
@@ -435,7 +639,7 @@ describe("registry change notification", () => {
     m("resourceServer", "findUnique").mockResolvedValue(null);
     fetchMock.mockResolvedValue({ metadata, expiresAt });
     m("resourceServer", "create").mockImplementation(async ({ data }: { data: Record<string, unknown> }) => serverRow(data));
-    expect(await events(() => approveResourceServer({ identifier: ID, internal: false, releaseClaims: [] }, "cli"))).toEqual(["tx:begin", NOTIFY, "tx:end", "reload"]);
+    expect(await events(() => approveResourceServer({ identifier: ID, internal: false, releaseClaims: [], fingerprint: FP }, "cli"))).toEqual(["tx:begin", NOTIFY, "tx:end", "reload"]);
   });
 
   it("update notifies inside its transaction", async () => {
@@ -500,5 +704,40 @@ describe("listResourceServers", () => {
     expect(a!.scopes[1]).toMatchObject({ name: "admin", shortLived: true, declaredShortLived: true, stepUp: true });
     expect(a!.undeclaredPolicies.map((p) => p.scopeName)).toEqual(["old"]);
     expect(b).toMatchObject({ enabled: false, hasSnapshot: false, scopes: [], snapshotAgeSeconds: null });
+  });
+});
+
+describe("link URL origin rules", () => {
+  it("setLinkConfig refuses a link URL on the issuer's origin", async () => {
+    m("resourceServer", "findUnique").mockResolvedValue(serverRow());
+    const original = config.issuerUrl;
+    (config as { issuerUrl: string }).issuerUrl = "https://asterism.example.test";
+    try {
+      await expect(setLinkConfig(ID, { linkUrl: "https://asterism.example.test/consent" }, "u")).rejects.toThrow(/The link URL must not point at this authorization server/);
+    } finally {
+      (config as { issuerUrl: string }).issuerUrl = original;
+    }
+    expect(m("resourceServer", "update")).not.toHaveBeenCalled();
+  });
+
+  it("the status carries a warning only for a link URL on another origin than the identifier", async () => {
+    m("resourceServer", "findMany").mockResolvedValue([
+      serverRow({ linkUrl: "https://mcp.example.test/link" }),
+      serverRow({ id: "rs2", linkUrl: "https://accounts.other.example/link", pendingMetadata: { ...metadata, linkUrl: "https://third.example/l" }, pendingSince: new Date() }),
+    ]);
+    const [same, other] = await listResourceServers();
+    expect(same!.linkWarning).toBeNull();
+    expect(other!.linkWarning).toMatch(/accounts\.other\.example/);
+    expect(other!.pending!.linkWarning).toMatch(/third\.example/);
+    expect(same!.pending).toBeNull();
+  });
+
+  it("the preview returns the fingerprint of what it shows and the link warning", async () => {
+    const md = { ...metadata, linkUrl: "https://accounts.other.example/link" };
+    fetchMock.mockResolvedValue({ metadata: md as never, expiresAt });
+    const r = await previewResourceServer(ID, false);
+    expect(r).toMatchObject({ ok: true, fingerprint: pendingFingerprint(md), linkWarning: expect.stringMatching(/accounts\.other\.example/) });
+    fetchMock.mockResolvedValue({ metadata, expiresAt });
+    expect(await previewResourceServer(ID, false)).toMatchObject({ ok: true, linkWarning: null });
   });
 });

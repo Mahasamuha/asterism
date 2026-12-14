@@ -1,0 +1,33 @@
+<%#
+  Shown when the resource server's account-linking step did not finish.
+  serverName; outcome (cancelled | error | ...); canContinue; csrfToken; flow;
+  requestReference (set by the app on every response).
+-%>
+<% var _reason = outcome === "cancelled" ? "You cancelled linking." : (serverName + " couldn't complete linking."); -%>
+<%- include('partials/top', { title: "Linking didn't finish", heading: null }) %>
+    <div class="panel">
+      <span class="glyph lg warning" aria-hidden="true">!</span>
+      <h1>Linking your <%= serverName %> account didn't finish</h1>
+      <p><%= _reason %></p>
+      <div class="actions">
+        <form method="POST" action="/oauth/link/cancel">
+          <input type="hidden" name="csrf_token" value="<%= csrfToken %>">
+          <input type="hidden" name="flow" value="<%= flow %>">
+          <button class="ghost" type="submit">cancel</button>
+        </form>
+        <% if (canContinue) { %>
+        <form method="POST" action="/oauth/link/continue">
+          <input type="hidden" name="csrf_token" value="<%= csrfToken %>">
+          <input type="hidden" name="flow" value="<%= flow %>">
+          <button class="ghost" type="submit">continue without linking</button>
+        </form>
+        <% } %>
+        <form method="POST" action="/oauth/link/retry">
+          <input type="hidden" name="csrf_token" value="<%= csrfToken %>">
+          <input type="hidden" name="flow" value="<%= flow %>">
+          <button type="submit">retry linking →</button>
+        </form>
+      </div>
+      <% if (typeof requestReference !== "undefined" && requestReference) { %><p class="help">If you report this, include reference <code><%= requestReference %></code>.</p><% } %>
+    </div>
+<%- include('partials/bottom') %>

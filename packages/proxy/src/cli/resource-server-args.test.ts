@@ -12,10 +12,11 @@ describe("parseResourceServerArgs", () => {
   });
 
   it("approve with and without options", () => {
-    expect(parse(["approve", ID])).toEqual({ command: "approve", identifier: ID, internal: false, releaseClaims: [] });
+    expect(parse(["approve", ID])).toEqual({ command: "approve", identifier: ID, internal: false, releaseClaims: [], yes: false });
     expect(parse(["approve", ID, "--name", "My MCP", "--internal", "--release-claims", "email, groups,"])).toEqual({
-      command: "approve", identifier: ID, name: "My MCP", internal: true, releaseClaims: ["email", "groups"],
+      command: "approve", identifier: ID, name: "My MCP", internal: true, releaseClaims: ["email", "groups"], yes: false,
     });
+    expect(parse(["approve", ID, "--yes"])).toMatchObject({ yes: true });
     expect(parse(["approve", "--internal", ID])).toMatchObject({ identifier: ID, internal: true });
   });
 

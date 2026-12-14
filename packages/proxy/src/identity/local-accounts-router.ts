@@ -4,6 +4,7 @@ import { renderMessage } from "../pages.js";
 import { config } from "../config.js";
 import { clearSignedCookie } from "../cookies.js";
 import { prisma } from "../db.js";
+import { setFlowRef } from "../request-context.js";
 import { bodyOf, stringField } from "../http-params.js";
 import { createLogger } from "../logger.js";
 import {
@@ -211,6 +212,7 @@ localAccountsRouter.post("/auth/login", async (req: Request, res: Response) => {
   if (flow) {
     const authRequest = await prisma.authorizationRequest.findUnique({ where: { handle: flow } });
     if (authRequest && authRequest.expiresAt > new Date()) {
+      setFlowRef(authRequest.flowRef);
       await prisma.authorizationRequest.update({ where: { handle: flow }, data: { subject: userId } });
       // setSession() above already covers T18's /grants for local accounts —
       // this just needs to skip consent (there's no OAuth client involved).

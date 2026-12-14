@@ -1,4 +1,5 @@
 <%- include('_head', { title: title, error: null, notice: null }) %>
     <p><%= text %></p>
     <% if (link) { %><p class="actions"><a class="button" href="<%= link.href %>"><%= link.text %></a></p><% } %>
+    <% if (typeof requestReference !== "undefined" && requestReference) { %><p class="help">If you report this, include reference <code><%= requestReference %></code>.</p><% } %>
 <%- include('_foot') %>

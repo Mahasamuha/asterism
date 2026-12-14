@@ -13,6 +13,7 @@
     <div class="card">
       <h2>Metadata</h2>
       <p>Name published by the server: <strong><%= preview.resourceName || '(none)' %></strong></p>
+      <p>Link URL published by the server: <% if (preview.linkUrl) { %><code><%= preview.linkUrl %></code>. Approving this server stores it as the address users are sent to after consent, to link an account.<% if (linkWarning) { %><br><strong>Warning:</strong> <%= linkWarning %><% } %><% } else { %>none<% } %></p>
       <% if (!preview.hasScopeDescriptions) { %>
         <%- include('../partials/banner', { status: 'warning', title: 'No scope descriptions published', text: 'Users see scope names as they are. You can write descriptions after approving.' }) %>
       <% } %>
@@ -38,6 +39,7 @@
     <form method="POST" action="/admin/resource-servers/approve" class="card">
       <input type="hidden" name="csrf_token" value="<%= csrfToken %>">
       <input type="hidden" name="identifier" value="<%= identifier %>">
+      <input type="hidden" name="fingerprint" value="<%= fingerprint %>">
       <% if (internal) { %><input type="hidden" name="internal" value="on"><% } %>
       <label for="display_name">Display name (shown on consent pages)</label>
       <input id="display_name" name="display_name" type="text" value="<%= preview.resourceName || '' %>">

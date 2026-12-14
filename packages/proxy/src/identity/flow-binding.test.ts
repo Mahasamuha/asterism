@@ -9,7 +9,7 @@ import { bindFlow, isFlowBound } from "./flow-binding.js";
 const router = Router();
 const q = (req: Request, name: string) => (typeof req.query[name] === "string" ? req.query[name] : "");
 router.get("/__t/bind", (req: Request, res: Response) => {
-  bindFlow(req, res, q(req, "h"));
+  bindFlow(req, res, q(req, "h"), q(req, "min") ? Number(q(req, "min")) : undefined);
   res.status(204).end();
 });
 router.get("/__t/bound", (req: Request, res: Response) => {
@@ -65,6 +65,16 @@ describe("flow binding cookie", () => {
     expect(await isBound(c, "f1")).toBe(false);
     expect(await isBound(c, "f0")).toBe(true);
     expect(await isBound(c, "f8")).toBe(true);
+  });
+
+  const maxAgeOf = async (c: CookieClient, query: string) => Number(/Max-Age=(\d+)/i.exec((await c.fetch(`${app.baseUrl}/__t/bind?${query}`)).headers.get("set-cookie") ?? "")?.[1]);
+
+  it("lives 10 minutes by default and as long as the caller asks if that is longer, without dropping other flows", async () => {
+    const c = cookieClient();
+    expect(await maxAgeOf(c, "h=a")).toBe(600);
+    expect(await maxAgeOf(c, "h=b&min=60000")).toBe(600);
+    expect(await maxAgeOf(c, "h=c&min=3000000")).toBe(3000);
+    for (const h of ["a", "b", "c"]) expect(await isBound(c, h), h).toBe(true);
   });
 
   it("a tampered (unsigned) cookie binds nothing", async () => {

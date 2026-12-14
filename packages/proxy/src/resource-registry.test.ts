@@ -13,6 +13,8 @@ function row(over: Partial<RegistryRow> = {}): RegistryRow {
     displayName: "Example MCP",
     enabled: true,
     releaseClaims: ["email"],
+    linkUrl: null,
+    linkPolicy: "optional",
     metadata: {
       resource: ID,
       scopes: [
@@ -42,6 +44,16 @@ describe("joinResourceServer", () => {
       { name: "read", description: "Read things", shortLived: false, freshSignIn: false, requireGroups: undefined },
       { name: "admin", description: "Administer", shortLived: true, freshSignIn: false, requireGroups: undefined },
     ]);
+  });
+
+  it("exposes the stored link URL and policy, never anything from the snapshot", () => {
+    expect(joinResourceServer(row())).toMatchObject({ linkUrl: null, linkPolicy: "optional" });
+    const withSnapshotLink = row({ linkUrl: "https://mcp.example.test/link", linkPolicy: "required" });
+    (withSnapshotLink.metadata as Record<string, unknown>)["linkUrl"] = "https://evil.example/link";
+    expect(joinResourceServer(withSnapshotLink)).toMatchObject({ linkUrl: "https://mcp.example.test/link", linkPolicy: "required" });
+    const noStored = row();
+    (noStored.metadata as Record<string, unknown>)["linkUrl"] = "https://evil.example/link";
+    expect(joinResourceServer(noStored)!.linkUrl).toBeNull();
   });
 
   it("policy can tighten shortLived but never loosen it", () => {

@@ -13,10 +13,10 @@ const oidc = vi.hoisted(() => ({
   handleUpstreamCallback: vi.fn(),
   startUpstreamAuth: vi.fn(),
 }));
-const logs = vi.hoisted(() => ({ warn: vi.fn(), error: vi.fn() }));
+const logs = vi.hoisted(() => ({ warn: vi.fn(), error: vi.fn(), debug: vi.fn(), info: vi.fn() }));
 vi.mock("./db.js", () => db);
 vi.mock("./logger.js", () => {
-  const log = { debug: vi.fn(), info: vi.fn(), error: logs.error, warn: logs.warn, child: () => log };
+  const log = { debug: logs.debug, info: logs.info, error: logs.error, warn: logs.warn, child: () => log };
   return { logger: log, createLogger: () => log };
 });
 vi.mock("./identity/oidc.js", () => oidc);
@@ -195,24 +195,29 @@ describe("request id and security headers", () => {
     expect(res.headers.get("x-request-id")).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   });
 
-  it("P1 echoes a client-supplied id", async () => {
+  it("P1 never uses a client-supplied id: the header is ours and the client's is only logged", async () => {
     const base = await boot();
-    const res = await fetch(`${base}/health`, { headers: { "x-request-id": "trace-abc_123" } });
-    expect(res.headers.get("x-request-id")).toBe("trace-abc_123");
-  });
-
-  it("P1 clamps to 64 characters and strips non-printable ASCII", async () => {
-    const base = await boot();
-    const long = await fetch(`${base}/health`, { headers: { "x-request-id": "a".repeat(100) } });
-    expect(long.headers.get("x-request-id")).toBe("a".repeat(64));
-    const odd = await fetch(`${base}/health`, { headers: { "x-request-id": "abécd" } });
-    expect(odd.headers.get("x-request-id")).toBe("abcd");
-  });
-
-  it("P1 falls back to a UUID when sanitising leaves nothing", async () => {
-    const base = await boot();
-    const res = await fetch(`${base}/health`, { headers: { "x-request-id": "éé" } });
+    const res = await fetch(`${base}/health`, { headers: { "x-request-id": "attacker" } });
     expect(res.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/);
+    expect(logs.info).toHaveBeenCalledWith({ clientRequestId: "attacker" }, expect.any(String));
+  });
+
+  it("P1 sanitises the logged client id: non-printable ASCII stripped, 64 characters at most", async () => {
+    const base = await boot();
+    await fetch(`${base}/health`, { headers: { "x-request-id": "a".repeat(100) } });
+    await fetch(`${base}/health`, { headers: { "x-request-id": "abécd" } });
+    expect(logs.info).toHaveBeenCalledWith({ clientRequestId: "a".repeat(64) }, expect.any(String));
+    expect(logs.info).toHaveBeenCalledWith({ clientRequestId: "abcd" }, expect.any(String));
+  });
+
+  it("P1 an error page shows the same reference as the X-Request-Id header, never the client's", async () => {
+    const base = await boot();
+    const res = await fetch(`${base}/oauth/authorize`, { headers: { "x-request-id": "attacker", accept: "text/html" } });
+    const id = res.headers.get("x-request-id")!;
+    const body = await res.text();
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(body).toContain(`<code>${id}</code>`);
+    expect(body).not.toContain("attacker");
   });
 
   it("P1 sets nosniff and frame-deny on every response, including 404s and errors", async () => {

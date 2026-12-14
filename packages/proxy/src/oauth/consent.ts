@@ -8,14 +8,13 @@ import { lookupResourceServer, type ResourceServer } from "../resource-registry.
 import { groupsSatisfy, loadUserGroups } from "../identity/released-claims.js";
 import { issueBoundCsrfToken, verifyBoundCsrfToken } from "../identity/csrf.js";
 import { config } from "../config.js";
-import { isSelfLogin } from "../identity/self-login.js";
-import { isFlowBound } from "../identity/flow-binding.js";
-import { getSessionUserId } from "../identity/session.js";
 import { incrementCounter } from "../metrics.js";
 import { bodyOf, stringField } from "../http-params.js";
 import { requestsFreshSignIn } from "./fresh-sign-in.js";
 import { delegableTargets, parseShownDelegations, recordDelegations } from "./delegations.js";
 import { allowFormSubmissionTo, CONSENT_FORM_SCRIPT } from "../security-headers.js";
+import { REQUEST_USED_MESSAGE, isDeviceFlow, loadFlow, renderErrorPage, requireFlowBrowser, type FlowRequest } from "./flow-browser.js";
+import { beginLink } from "./link.js";
 import type { AuthorizationRequest, Prisma } from "../generated/prisma/client.js";
 
 const log = createLogger("consent");
@@ -24,46 +23,8 @@ export const consentRouter: Router = Router();
 
 const AUTH_CODE_TTL_MS = 10 * 60 * 1000;
 
-function renderErrorPage(res: Response, message: string, status = 400): void {
-  renderMessage(res, status, { status: "error", heading: "Authorization failed", text: message });
-}
-
-const WRONG_BROWSER_MESSAGE = "This authorization request must be completed in the browser that started it. Please start again from the application.";
-
 function consentCsrfPurpose(handle: string): string {
   return `consent:${handle}`;
-}
-
-/** A flow is only usable here once T6/T7 has written `subject` onto it, and
- * only from the browser that started it (flow-binding cookie) and that is
- * signed in as `subject` (session cookie). `subject` alone is not enough: the
- * handle travels in URLs, so it is a bearer unless tied to a browser. */
-async function loadFlow(handle: string | undefined): Promise<(AuthorizationRequest & { subject: string }) | null> {
-  if (!handle) return null;
-  const authRequest = await prisma.authorizationRequest.findUnique({ where: { handle } });
-  if (!authRequest) return null;
-  if (authRequest.expiresAt < new Date()) return null;
-  if (!authRequest.subject) return null;
-  // Self-login rows (proxy account pages) get a subject the same way OAuth
-  // flows do, but carry no client, resource, or PKCE challenge — they must never
-  // reach consent or mint a code, even if someone feeds their handle here.
-  if (isSelfLogin(authRequest)) return null;
-  return authRequest as AuthorizationRequest & { subject: string };
-}
-
-/** The browser-side checks for consent GET and POST. Renders the error page
- * and returns false if either fails. */
-async function requireFlowBrowser(req: Request, res: Response, authRequest: FlowRequest): Promise<boolean> {
-  if (!isFlowBound(req, authRequest.handle)) {
-    renderErrorPage(res, WRONG_BROWSER_MESSAGE);
-    return false;
-  }
-  const sessionUserId = await getSessionUserId(req);
-  if (sessionUserId !== authRequest.subject) {
-    renderErrorPage(res, WRONG_BROWSER_MESSAGE);
-    return false;
-  }
-  return true;
 }
 
 function redirectWithError(res: Response, authRequest: AuthorizationRequest, error: string): void {
@@ -73,17 +34,6 @@ function redirectWithError(res: Response, authRequest: AuthorizationRequest, err
   url.searchParams.set("iss", config.issuerUrl);
   if (authRequest.state) url.searchParams.set("state", authRequest.state);
   res.redirect(url.toString());
-}
-
-/** Device flow (T17) reuses this whole login+consent chain, but its
- * completion is different: there's no client redirect_uri to send a code
- * to — the browser session ends here, and the polling device picks the
- * result up separately by polling /oauth/token. Recognized by the flowType
- * column device.ts stamps on the AuthorizationRequest (never by redirectUri);
- * the device_code itself is found via `state`, which device.ts stashes the
- * normalized user_code in for exactly this purpose. */
-function isDeviceFlow(authRequest: Pick<AuthorizationRequest, "flowType">): boolean {
-  return authRequest.flowType === "device";
 }
 
 /** Scopes the registry marks shortLived (e.g. admin) are one-shot: they may be
@@ -111,13 +61,12 @@ function isLoopbackHost(host: string): boolean {
   return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
 }
 
-const REQUEST_USED_MESSAGE = "This authorization request has already been used or has expired.";
-
 type Tx = Prisma.TransactionClient;
-type FlowRequest = AuthorizationRequest & { subject: string };
 
-/** Single-use enforcement: every completion (approve, deny, skip-consent, device)
- * deletes the AuthorizationRequest in the same transaction as its effect. The
+/** Single-use enforcement: every completion (code issue, deny, device approve or
+ * deny) deletes the AuthorizationRequest in the same transaction as its effect.
+ * With a link URL, approval and completion are separated by the link step: the
+ * approval only marks the request, and completion happens when it returns. The
  * deleteMany count is the atomic claim — of two concurrent submissions of the
  * same flow only one sees count 1, the other gets false and must render an
  * error rather than mint a second code. */
@@ -286,6 +235,12 @@ consentRouter.get("/oauth/consent", async (req: Request, res: Response) => {
     return;
   }
   if (!(await requireFlowBrowser(req, res, authRequest))) return;
+  // Approved already: the request is waiting on (or came back from) the link
+  // step. The form must not be offered again.
+  if (authRequest.approvedAt) {
+    renderErrorPage(res, REQUEST_USED_MESSAGE);
+    return;
+  }
 
   const client = await resolveClient(authRequest.clientId);
   if (!client) {
@@ -369,10 +324,12 @@ consentRouter.get("/oauth/consent", async (req: Request, res: Response) => {
   // Bound to this flow and its user, so a token minted for one flow cannot approve another.
   const csrfToken = issueBoundCsrfToken(req, res, "csrf_consent", consentCsrfPurpose(authRequest.handle), authRequest.subject);
   // Approve and deny both answer the POST with a redirect to the client's
-  // redirect_uri. The browser checks form-action against this page's CSP, not
-  // the 302's, so this page must allow that target. A device flow's POST
-  // renders a page and never redirects, so it stays at 'self'.
-  if (!isDeviceFlow(authRequest)) allowFormSubmissionTo(res, authRequest.redirectUri);
+  // redirect_uri, and Approve answers with a redirect to the server's link URL
+  // when it has one. The browser checks form-action against this page's CSP, not
+  // the 302's, so this page must allow those targets. A device flow's POST
+  // renders a page and never redirects to the client, so only the link URL.
+  const formTargets = [...(isDeviceFlow(authRequest) ? [] : [authRequest.redirectUri]), ...(resourceServer.linkUrl ? [resourceServer.linkUrl] : [])];
+  if (formTargets.length > 0) allowFormSubmissionTo(res, ...formTargets);
   res.render("consent", {
     flow: authRequest.handle,
     csrfToken,
@@ -396,54 +353,38 @@ consentRouter.get("/oauth/consent", async (req: Request, res: Response) => {
   });
 });
 
-consentRouter.post("/oauth/consent", async (req: Request, res: Response) => {
-  const body = bodyOf(req);
-  const authRequest = await loadFlow(stringField(body, "flow"));
-  if (!authRequest) {
-    renderErrorPage(res, "This authorization request is invalid or has expired.");
-    return;
-  }
-  if (!(await requireFlowBrowser(req, res, authRequest))) return;
-
-  if (!verifyBoundCsrfToken(req, "csrf_consent", consentCsrfPurpose(authRequest.handle), authRequest.subject)) {
-    renderErrorPage(res, "Invalid or missing CSRF token. Please reload and try again.", 403);
-    return;
-  }
-
-  if (stringField(body, "action") !== "approve") {
-    incrementCounter("consent_total", { outcome: "denied" });
-    if (isDeviceFlow(authRequest)) {
-      await completeDeviceFlow(res, authRequest, false);
-    } else {
-      await denyAndRedirect(res, authRequest);
-    }
-    return;
-  }
-
-  // Re-validate on POST: the client denylist or resource registry may have
-  // changed since the GET rendered the form, and approval is what mints
-  // credentials.
+/** Re-validates what approval depends on: the client denylist, the resource
+ * registry, the user's groups and fresh-sign-in policy may all have changed
+ * since the GET rendered the form, and (with a link step) while the user was
+ * away at the resource server. Renders the refusal and returns null if the flow
+ * may no longer be approved, else the resource server. */
+async function approvableServer(res: Response, authRequest: FlowRequest): Promise<ResourceServer | null> {
   const client = await resolveClient(authRequest.clientId);
   if (!client) {
     renderErrorPage(res, "This client could not be verified.");
-    return;
+    return null;
   }
   const resourceServer = lookupResourceServer(authRequest.resource);
   if (!resourceServer) {
     renderErrorPage(res, "The requested resource is no longer registered.");
-    return;
+    return null;
   }
-  // Defence in depth: the user's groups may have changed since the GET.
   const forbiddenScope = await findForbiddenScope(authRequest, resourceServer);
   if (forbiddenScope) {
     await refuseForbiddenScope(res, authRequest, forbiddenScope);
-    return;
+    return null;
   }
   if (lacksRequiredFreshSignIn(authRequest, resourceServer)) {
     await refuseMissingFreshSignIn(res, authRequest);
-    return;
+    return null;
   }
+  return resourceServer;
+}
 
+/** Consumes the request, upserts the grant and issues the code (browser flow) or
+ * approves the device_code (device flow). Everything the grant records comes
+ * from what the consent page showed (`shownClaims`, `shownDelegations`). */
+async function finishApproval(res: Response, authRequest: FlowRequest, resourceServer: ResourceServer): Promise<void> {
   // Delegations the page listed, limited to what policy, registry and the
   // user's groups still allow now. Computed before the transaction; only when
   // something was shown, so a plain consent costs no extra queries.
@@ -491,4 +432,58 @@ consentRouter.post("/oauth/consent", async (req: Request, res: Response) => {
     return;
   }
   await issueAuthCodeAndRedirect(res, authRequest, upsertGrant);
+}
+
+/** The link step's "done" hook: re-validates, then finishes the approval. */
+export async function completeApprovedFlow(res: Response, authRequest: FlowRequest): Promise<void> {
+  const resourceServer = await approvableServer(res, authRequest);
+  if (!resourceServer) return;
+  await finishApproval(res, authRequest, resourceServer);
+}
+
+/** The link step's "cancel" hook: access_denied to the client, or the device code denied. */
+export async function denyApprovedFlow(res: Response, authRequest: FlowRequest): Promise<void> {
+  if (isDeviceFlow(authRequest)) {
+    await completeDeviceFlow(res, authRequest, false);
+  } else {
+    await denyAndRedirect(res, authRequest);
+  }
+}
+
+consentRouter.post("/oauth/consent", async (req: Request, res: Response) => {
+  const body = bodyOf(req);
+  const authRequest = await loadFlow(stringField(body, "flow"));
+  if (!authRequest) {
+    renderErrorPage(res, "This authorization request is invalid or has expired.");
+    return;
+  }
+  if (!(await requireFlowBrowser(req, res, authRequest))) return;
+
+  if (!verifyBoundCsrfToken(req, "csrf_consent", consentCsrfPurpose(authRequest.handle), authRequest.subject)) {
+    renderErrorPage(res, "Invalid or missing CSRF token. Please reload and try again.", 403);
+    return;
+  }
+  // Once approved (set by beginLink) the request belongs to the link step. A
+  // replayed consent POST must not skip it, nor re-run approval.
+  if (authRequest.approvedAt) {
+    renderErrorPage(res, REQUEST_USED_MESSAGE);
+    return;
+  }
+
+  if (stringField(body, "action") !== "approve") {
+    incrementCounter("consent_total", { outcome: "denied" });
+    await denyApprovedFlow(res, authRequest);
+    return;
+  }
+
+  const resourceServer = await approvableServer(res, authRequest);
+  if (!resourceServer) return;
+
+  if (resourceServer.linkUrl) {
+    // The code/grant wait for the resource server's answer (see link.ts).
+    incrementCounter("consent_total", { outcome: "approved_to_link" });
+    await beginLink(req, res, authRequest, resourceServer);
+    return;
+  }
+  await finishApproval(res, authRequest, resourceServer);
 });

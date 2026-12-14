@@ -167,31 +167,37 @@ model DeniedClient {
 // in memory by resource-registry.ts.
 
 model ResourceServer {
-  id                 String    @id @default(cuid())
+  id                 String     @id @default(cuid())
   // The exact `resource` value and token `aud`.
-  identifier         String    @unique
+  identifier         String     @unique
   // Shown on consent pages instead of the metadata's resource_name.
-  displayName        String    @map("display_name")
-  enabled            Boolean   @default(true)
+  displayName        String     @map("display_name")
+  enabled            Boolean    @default(true)
   // Private-network addresses may be fetched for this server.
-  internal           Boolean   @default(false)
-  releaseClaims      String[]  @default([]) @map("release_claims")
+  internal           Boolean    @default(false)
+  releaseClaims      String[]   @default([]) @map("release_claims")
   // Last good ResourceMetadata (resource-servers/metadata.ts).
   metadata           Json?
-  metadataFetchedAt  DateTime? @map("metadata_fetched_at")
-  metadataExpiresAt  DateTime? @map("metadata_expires_at")
-  lastFetchError     String?   @map("last_fetch_error")
-  lastFetchAttemptAt DateTime? @map("last_fetch_attempt_at")
+  metadataFetchedAt  DateTime?  @map("metadata_fetched_at")
+  metadataExpiresAt  DateTime?  @map("metadata_expires_at")
+  lastFetchError     String?    @map("last_fetch_error")
+  lastFetchAttemptAt DateTime?  @map("last_fetch_attempt_at")
   // A fetched document that would widen access (new scope, a flag dropped, a
   // changed description) waits here for the operator; `metadata` stays the
   // approved version in force.
-  pendingMetadata    Json?     @map("pending_metadata")
-  pendingSince       DateTime? @map("pending_since")
-  approvedAt         DateTime  @default(now()) @map("approved_at")
+  pendingMetadata    Json?      @map("pending_metadata")
+  pendingSince       DateTime?  @map("pending_since")
+  // Admin-approved link endpoint: after consent the user is sent here to link a
+  // backend account. Null = no linking. A link_url a server publishes in its
+  // metadata waits in pendingMetadata like any other change; it never lands here
+  // on its own.
+  linkUrl            String?    @map("link_url")
+  linkPolicy         LinkPolicy @default(optional) @map("link_policy")
+  approvedAt         DateTime   @default(now()) @map("approved_at")
   // Actor label, e.g. `cli` or `user:<id>`.
-  approvedBy         String    @map("approved_by")
-  createdAt          DateTime  @default(now()) @map("created_at")
-  updatedAt          DateTime  @updatedAt @map("updated_at")
+  approvedBy         String     @map("approved_by")
+  createdAt          DateTime   @default(now()) @map("created_at")
+  updatedAt          DateTime   @updatedAt @map("updated_at")
 
   scopePolicies ScopePolicy[]
 
@@ -252,6 +258,12 @@ model AdminAuditLog {
   @@map("admin_audit_log")
 }
 
+// Whether a server's link step must complete before a code is issued.
+enum LinkPolicy {
+  required
+  optional
+}
+
 // ---------- Flow state ----------
 
 // Which kind of flow an AuthorizationRequest row belongs to. Every branch that
@@ -265,31 +277,48 @@ enum FlowType {
 }
 
 model AuthorizationRequest {
-  handle              String   @id
-  flowType            FlowType @default(oauth) @map("flow_type")
-  clientId            String   @map("client_id")
+  // A bearer secret: whoever holds it can drive the flow. Never log or display it.
+  handle              String    @id
+  // Non-secret reference for logs and support; use this wherever a flow must be
+  // named, never the handle. The default covers rows that predate the column.
+  flowRef             String    @unique @default(dbgenerated("gen_random_uuid()::text")) @map("flow_ref")
+  flowType            FlowType  @default(oauth) @map("flow_type")
+  clientId            String    @map("client_id")
   resource            String
   scopes              String[]
-  redirectUri         String   @map("redirect_uri")
+  redirectUri         String    @map("redirect_uri")
   state               String?
-  codeChallenge       String   @map("code_challenge")
-  codeChallengeMethod String   @default("S256") @map("code_challenge_method")
-  upstreamState       String?  @map("upstream_state")
-  upstreamNonce       String?  @map("upstream_nonce")
-  upstreamVerifier    String?  @map("upstream_verifier")
+  codeChallenge       String    @map("code_challenge")
+  codeChallengeMethod String    @default("S256") @map("code_challenge_method")
+  upstreamState       String?   @map("upstream_state")
+  upstreamNonce       String?   @map("upstream_nonce")
+  upstreamVerifier    String?   @map("upstream_verifier")
   subject             String? // populated once the user authenticates
   // Self-login only: the upstream sign-in must be re-authenticated (the admin UI's recent sign-in).
-  requireFreshLogin   Boolean  @default(false) @map("require_fresh_login")
+  requireFreshLogin   Boolean   @default(false) @map("require_fresh_login")
   // The identity claims the consent page listed on its last GET. The approval
   // records these (still released by the registry), not whatever the registry
   // lists by the time the form is posted.
-  shownClaims         String[] @default([]) @map("shown_claims")
+  shownClaims         String[]  @default([]) @map("shown_claims")
   // The delegations the consent page listed on its last GET, same idea as
   // shownClaims: the approval records these, not whatever policy says by the
   // time the form is posted.
-  shownDelegations    Json     @default("[]") @map("shown_delegations")
-  createdAt           DateTime @default(now()) @map("created_at")
-  expiresAt           DateTime @map("expires_at")
+  shownDelegations    Json      @default("[]") @map("shown_delegations")
+  // Set when the user approves and the flow is waiting on the resource server's
+  // link step; the code and grant are only issued after that step returns.
+  approvedAt          DateTime? @map("approved_at")
+  // jti of the outstanding link state. Cleared on return, so it works once.
+  linkNonce           String?   @unique @map("link_nonce")
+  // PKCE confirmation of the link step (see oauth/link.ts): /oauth/link/confirm
+  // stores a one-time code (hash), the module's S256 challenge and a short
+  // expiry; /oauth/link/redeem burns the code against the module's verifier.
+  // The state alone is a bearer token that can be forwarded to a victim; this
+  // proves the module's browser is the one signed in as the flow's user.
+  linkCodeHash        String?   @unique @map("link_code_hash")
+  linkCodeChallenge   String?   @map("link_code_challenge")
+  linkCodeExpiresAt   DateTime? @map("link_code_expires_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  expiresAt           DateTime  @map("expires_at")
 
   @@index([expiresAt])
   @@map("authorization_requests")

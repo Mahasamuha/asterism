@@ -2,7 +2,7 @@
 // Operator CLI for approving MCP servers and setting policy on them.
 //
 //   pnpm --filter @mcp-auth/proxy resource-server list
-//   pnpm --filter @mcp-auth/proxy resource-server approve <identifier> [--name X] [--internal] [--release-claims a,b]
+//   pnpm --filter @mcp-auth/proxy resource-server approve <identifier> [--name X] [--internal] [--release-claims a,b] [--yes]
 //   (see USAGE in resource-server-args.ts for the rest)
 //
 // In the production container (no tsx, no src/), use the asterism-cli wrapper:
@@ -14,12 +14,14 @@
 // only; each change also issues a Postgres NOTIFY that the running proxy
 // listens for (resource-servers/registry-listener.ts), so it rebuilds its
 // in-memory registry at once and the change takes effect immediately.
+import { createInterface } from "node:readline/promises";
 import { prisma } from "../db.js";
 import {
   acceptPendingMetadata,
   approveResourceServer,
   getResourceServer,
   listResourceServers,
+  previewResourceServer,
   refreshMetadata,
   removeResourceServer,
   setScopePolicy,
@@ -52,6 +54,8 @@ function describeChange(c: PendingChange): string {
       return `scope ${c.scope} is no longer ${FLAG_NAMES[c.flag]}`;
     case "description-changed":
       return `scope ${c.scope} has a new description: ${JSON.stringify(c.from)} -> ${JSON.stringify(c.to)}`;
+    case "link-url-changed":
+      return `link URL ${JSON.stringify(c.from)} -> ${JSON.stringify(c.to)} (accepting stores it as the address users are sent to after consent)`;
   }
 }
 
@@ -59,6 +63,8 @@ function printStatus(s: ResourceServerStatus): void {
   console.log(`${s.identifier}  (${s.displayName})  ${s.enabled ? "enabled" : "DISABLED"}${s.internal ? "  internal" : ""}`);
   console.log(`  approved:       ${iso(s.approvedAt)} by ${s.approvedBy}`);
   console.log(`  release claims: ${s.releaseClaims.length > 0 ? s.releaseClaims.join(", ") : "(none)"}`);
+  console.log(`  link:           ${s.linkUrl ?? "(none)"}  policy ${s.linkPolicy}${s.publishedLinkUrl !== s.linkUrl ? `  (server publishes: ${s.publishedLinkUrl ?? "none"})` : ""}`);
+  if (s.linkWarning) console.log(`  WARNING: ${s.linkWarning}`);
   console.log(`  metadata:       ${s.hasSnapshot ? `fetched ${age(s.snapshotAgeSeconds)}, expires ${iso(s.metadataExpiresAt)}` : "no snapshot (not registered)"}`);
   if (s.lastFetchError) console.log(`  LAST FETCH FAILED (${iso(s.lastFetchAttemptAt)}): ${s.lastFetchError}`);
   console.log(`  scopes (${s.scopes.length}):`);
@@ -75,10 +81,23 @@ function printStatus(s: ResourceServerStatus): void {
   if (s.pending) {
     console.log(`  PENDING CHANGES since ${iso(s.pending.since)} (the approved version above stays in force until accepted):`);
     for (const c of s.pending.changes) console.log(`    ${describeChange(c)}`);
+    if (s.pending.linkWarning) console.log(`  WARNING (pending link URL): ${s.pending.linkWarning}`);
     console.log(`  Review them, then: resource-server accept ${s.identifier} ${s.pending.fingerprint}`);
   }
   for (const p of s.undeclaredPolicies) {
     console.log(`  WARNING: policy for scope ${JSON.stringify(p.scopeName)}, which the server does not declare (no effect)`);
+  }
+}
+
+/** Asks a yes/no question on the terminal. Refuses to guess without one: a
+ * non-interactive run has to say --yes. */
+async function confirm(question: string): Promise<boolean> {
+  if (!process.stdin.isTTY) throw new Error("Not a terminal; pass --yes to approve without being asked");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim());
+  } finally {
+    rl.close();
   }
 }
 
@@ -111,8 +130,28 @@ async function main(): Promise<number> {
       printStatus(await getResourceServer(cmd.identifier));
       return 0;
     case "approve": {
+      // Show what is being approved (link_url included), then approve exactly that
+      // document: the fingerprint makes the service refuse if it changes meanwhile.
+      if (await prisma.resourceServer.findUnique({ where: { identifier: cmd.identifier.trim() }, select: { id: true } })) {
+        throw new Error(`${cmd.identifier} is already approved`);
+      }
+      const preview = await previewResourceServer(cmd.identifier, cmd.internal);
+      if (!preview.ok) {
+        console.error(`Cannot approve ${cmd.identifier}: ${preview.error}`);
+        return 1;
+      }
+      const md = preview.metadata;
+      console.log(`Metadata published by ${cmd.identifier}:`);
+      console.log(`  name:     ${md.resourceName ?? "(none)"}`);
+      console.log(`  scopes:   ${md.scopes.map((sc) => sc.name).join(", ")}`);
+      console.log(`  link_url: ${md.linkUrl ?? "(none)"}${md.linkUrl ? "  (approving stores it as where users are sent after consent)" : ""}`);
+      if (preview.linkWarning) console.log(`  WARNING: ${preview.linkWarning}`);
+      if (!cmd.yes && !(await confirm("Approve this server?"))) {
+        console.log("Not approved.");
+        return 1;
+      }
       const s = await approveResourceServer(
-        { identifier: cmd.identifier, displayName: cmd.name, internal: cmd.internal, releaseClaims: cmd.releaseClaims },
+        { identifier: cmd.identifier, displayName: cmd.name, internal: cmd.internal, releaseClaims: cmd.releaseClaims, fingerprint: preview.fingerprint },
         ACTOR
       );
       console.log(`Approved ${s.identifier}`);

@@ -31,6 +31,12 @@ const CLIENT_NAME_MAX_LENGTH = 200;
 // consent, and control, format (bidi override, zero-width) and line or paragraph
 // separator characters could hide or reorder what it appears to say.
 const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+const UNSAFE_TEXT_GLOBAL = new RegExp(UNSAFE_TEXT.source, "gu");
+
+/** Log-safe copy of untrusted text: unsafe characters (see UNSAFE_TEXT) replaced by a space, length clamped to `max`. */
+export function stripUnsafeText(value: string, max: number): string {
+  return value.replace(UNSAFE_TEXT_GLOBAL, " ").slice(0, max);
+}
 
 export const DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
 export const TOKEN_EXCHANGE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange";

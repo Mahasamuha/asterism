@@ -1,5 +1,6 @@
 import * as client from "openid-client";
 import { prisma } from "../db.js";
+import { setFlowRef } from "../request-context.js";
 import { config } from "../config.js";
 import { createLogger } from "../logger.js";
 import { Prisma } from "../generated/prisma/client.js";
@@ -157,6 +158,7 @@ export async function handleUpstreamCallback(
     where: { upstreamState: returnedState },
   });
   if (!authRequest) throw new Error("Unknown or expired authorization request");
+  setFlowRef(authRequest.flowRef);
   if (authRequest.expiresAt < new Date()) throw new Error("Authorization request expired");
   if (!authRequest.upstreamNonce || !authRequest.upstreamVerifier) {
     throw new Error("Authorization request was not started via startUpstreamAuth");

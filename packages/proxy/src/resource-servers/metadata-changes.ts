@@ -11,7 +11,9 @@ export type ScopeFlag = "step_up" | "short_lived" | "fresh_sign_in";
 export type PendingChange =
   | { kind: "new-scope"; scope: string; description: string; stepUp: boolean; shortLived: boolean; freshSignIn: boolean }
   | { kind: "flag-removed"; scope: string; flag: ScopeFlag }
-  | { kind: "description-changed"; scope: string; from: string; to: string };
+  | { kind: "description-changed"; scope: string; from: string; to: string }
+  /** link_url added, changed or removed. Always waits for the operator: it decides where users are sent. */
+  | { kind: "link-url-changed"; from: string | null; to: string | null };
 
 /** The stored snapshot's scopes, trusted (it was validated before it was
  * written) except that snapshots older than the flag do not carry stepUp or
@@ -30,17 +32,26 @@ export function snapshotScopes(metadata: unknown): DeclaredScope[] | null {
 }
 
 type ScopeView = { name: string; description: string; stepUp: boolean; shortLived: boolean; freshSignIn: boolean };
-export type SnapshotView = { resourceName: string | null; scopes: ScopeView[] };
+export type SnapshotView = { resourceName: string | null; scopes: ScopeView[]; linkUrl?: string };
+
+/** The snapshot's published link_url, or null (absent, or a snapshot older than the field). */
+export function snapshotLinkUrl(metadata: unknown): string | null {
+  if (metadata === null || typeof metadata !== "object") return null;
+  const v = (metadata as Partial<ResourceMetadata>).linkUrl;
+  return typeof v === "string" ? v : null;
+}
 
 /** What an audit row records of a metadata snapshot: the name and the full scope list. */
 export function snapshotView(metadata: unknown): SnapshotView {
   const resourceName = metadata !== null && typeof metadata === "object" ? ((metadata as Partial<ResourceMetadata>).resourceName ?? null) : null;
-  return { resourceName, scopes: snapshotScopes(metadata) ?? [] };
+  const linkUrl = snapshotLinkUrl(metadata);
+  return { resourceName, scopes: snapshotScopes(metadata) ?? [], ...(linkUrl !== null ? { linkUrl } : {}) };
 }
 
 function canonicalView(v: SnapshotView): string {
   const scopes = [...v.scopes].sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0));
-  return JSON.stringify({ n: v.resourceName, s: scopes.map((x) => [x.name, x.description, x.stepUp, x.shortLived, x.freshSignIn]) });
+  // The link key is added only when set, so fingerprints of documents without one are unchanged.
+  return JSON.stringify({ n: v.resourceName, s: scopes.map((x) => [x.name, x.description, x.stepUp, x.shortLived, x.freshSignIn]), ...(v.linkUrl !== undefined ? { l: v.linkUrl } : {}) });
 }
 
 /** True when two snapshots differ in resource_name or in any scope (name,
@@ -73,6 +84,9 @@ export function pendingChanges(inForce: unknown, candidate: unknown): PendingCha
     if (a.freshSignIn && !c.freshSignIn) changes.push({ kind: "flag-removed", scope: c.name, flag: "fresh_sign_in" });
     if (a.description !== c.description) changes.push({ kind: "description-changed", scope: c.name, from: a.description, to: c.description });
   }
+  const from = snapshotLinkUrl(inForce);
+  const to = snapshotLinkUrl(candidate);
+  if (from !== to) changes.push({ kind: "link-url-changed", from, to });
   return changes;
 }
 
@@ -100,5 +114,7 @@ export function mergeMetadata(inForce: ResourceMetadata, candidate: ResourceMeta
     scopes,
     scopesSupported: inForce.scopesSupported.filter((n) => kept.has(n)),
     hasScopeDescriptions: inForce.hasScopeDescriptions,
+    // Never taken from the candidate: a link_url change waits for the operator.
+    ...(inForce.linkUrl !== undefined ? { linkUrl: inForce.linkUrl } : {}),
   };
 }
