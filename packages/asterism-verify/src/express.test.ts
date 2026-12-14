@@ -1,4 +1,4 @@
-import express, { type Request } from "express";
+import express, { type Request, type Response as ExpressResponse } from "express";
 import { SignJWT } from "jose";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -6,6 +6,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   buildProtectedResourceMetadata,
   createBearerAuthMiddleware,
+  createLinkHandlers,
+  createVerifier,
+  TokenValidationError,
   protectedResourceMetadataHandler,
   protectedResourceMetadataPath,
   protectedResourceMetadataUrl,
@@ -405,5 +408,70 @@ describe("requireScopes", () => {
     for (const bad of ['a"b', "a\\b", "a b", "", "café", "a\u0000b"]) {
       expect(() => requireScopes(cfg(), bad)).toThrow(/Invalid scope/);
     }
+  });
+});
+
+describe("createLinkHandlers", () => {
+  const REDEEM = `${ISS}/oauth/link/redeem`;
+  const realFetch = globalThis.fetch;
+  const linkState = (over: Record<string, unknown> = {}) =>
+    new SignJWT({ iss: ISS, aud: AUD, sub: "u1", jti: "n1", exp: NOW + 600, ...over } as never)
+      .setProtectedHeader({ alg: "ES256", kid: key.kid, typ: "link-state+jwt" })
+      .sign(key.privateKey);
+
+  function fakeRes() {
+    const out = { cookies: [] as string[], headers: {} as Record<string, string>, redirected: undefined as [number, string] | undefined };
+    const res = {
+      append: (name: string, value: string) => (name === "Set-Cookie" && out.cookies.push(value), res),
+      set: (name: string, value: string) => ((out.headers[name] = value), res),
+      redirect: (status: number, url: string) => void (out.redirected = [status, url]),
+    };
+    return { res: res as unknown as ExpressResponse, out };
+  }
+  const fakeReq = (query: Record<string, unknown>, cookie?: string) => ({ query, headers: { cookie } }) as unknown as Request;
+
+  beforeEach(() => {
+    vi.stubGlobal("fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+      String(input) === REDEEM ? Promise.resolve(new Response(JSON.stringify({ sub: "u1", aud: AUD, jti: "n1" }))) : realFetch(input, init),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("P0 start sets the cookie and redirects to confirm; finish confirms and clears the cookie", async () => {
+    const handlers = createLinkHandlers(createVerifier(cfg()));
+    const state = await linkState();
+    const a = fakeRes();
+    await handlers.start(fakeReq({ state }), a.res);
+    expect(a.out.redirected?.[0]).toBe(302);
+    expect(a.out.redirected?.[1].startsWith(`${ISS}/oauth/link/confirm?`)).toBe(true);
+    expect(a.out.cookies).toHaveLength(1);
+    expect(a.out.cookies[0]).toMatch(/^__Host-asterism-link=.+; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=600$/);
+
+    const b = fakeRes();
+    const done = await handlers.finish(fakeReq({ code: "c1" }, a.out.cookies[0]!.split(";")[0]), b.res);
+    expect(done.sub).toBe("u1");
+    expect(done.jti).toBe("n1");
+    expect(done.returnUrl("linked")).toBe(`${ISS}/oauth/link/return?state=${encodeURIComponent(state)}&outcome=linked`);
+    expect(b.out.cookies).toEqual(["__Host-asterism-link=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"]);
+    expect(Object.keys(done).sort()).toEqual(["jti", "returnUrl", "sub"]);
+  });
+
+  it("P0 start throws on a missing or invalid state and sets no cookie", async () => {
+    const handlers = createLinkHandlers(createVerifier(cfg()));
+    for (const query of [{}, { state: ["a", "b"] }, { state: "garbage" }]) {
+      const { res, out } = fakeRes();
+      await expect(handlers.start(fakeReq(query), res)).rejects.toBeInstanceOf(TokenValidationError);
+      expect(out.cookies).toEqual([]);
+      expect(out.redirected).toBeUndefined();
+    }
+  });
+
+  it("P0 finish throws without a cookie or code, but still clears the cookie", async () => {
+    const handlers = createLinkHandlers(createVerifier(cfg()));
+    const a = fakeRes();
+    await expect(handlers.finish(fakeReq({ code: "c1" }), a.res)).rejects.toMatchObject({ reason: "link_confirmation_failed" });
+    expect(a.out.cookies).toHaveLength(1);
+    const b = fakeRes();
+    await expect(handlers.finish(fakeReq({}, "x=y"), b.res)).rejects.toMatchObject({ reason: "link_confirmation_failed" });
   });
 });

@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction, RequestHandler } from "express";
-import { createVerifier, TokenValidationError, type VerifierConfig, type Principal } from "./verify.js";
+import { createVerifier, TokenValidationError, type VerifierConfig, type Principal, type Verifier } from "./verify.js";
+import type { LinkConfirmation } from "./link.js";
 
 export interface AuthenticatedRequest extends Request {
   principal?: Principal;
@@ -240,5 +241,44 @@ export function protectedResourceMetadataHandler(config: VerifierConfig, options
   const metadata = buildProtectedResourceMetadata(config, options);
   return (_req: Request, res: Response) => {
     res.json(metadata);
+  };
+}
+
+/** Express handlers for account linking (T23), over `verifier.link`.
+ *
+ * - `start(req, res)` for `GET <link_url>?state=...`: verifies the state, sets the link cookie and
+ *   redirects the browser to asterism's confirm endpoint.
+ * - `finish(req, res)` for `GET <link_url>?code=...`: redeems the code, clears the cookie and
+ *   returns who was confirmed. Run your backend sign-in and store the link only after it
+ *   resolves, then `res.redirect(returnUrl("linked"))`.
+ *
+ * Both throw `TokenValidationError` on any failure (bad or missing `state`/`code`/cookie, the
+ * issuer refusing the code, mismatched user or audience). Catch it, render your own error page,
+ * and do NOT link. `finish` clears the cookie even when it throws. Not async-error-safe by
+ * itself: with Express 5 a rejected handler promise reaches your error middleware. */
+export interface LinkHandlers {
+  start(req: Request, res: Response): Promise<void>;
+  finish(req: Request, res: Response): Promise<LinkConfirmation>;
+}
+
+export function createLinkHandlers(verifier: Verifier): LinkHandlers {
+  const queryString = (req: Request, key: string): string => {
+    const value = req.query[key];
+    return typeof value === "string" ? value : "";
+  };
+  return {
+    async start(req, res) {
+      const { redirectTo, cookie } = await verifier.link.start(queryString(req, "state"));
+      res.append("Set-Cookie", cookie);
+      res.set("Cache-Control", "no-store");
+      res.redirect(302, redirectTo);
+    },
+
+    async finish(req, res) {
+      res.append("Set-Cookie", verifier.link.clearCookie);
+      res.set("Cache-Control", "no-store");
+      const { sub, jti, returnUrl } = await verifier.link.finish(queryString(req, "code"), req.headers.cookie);
+      return { sub, jti, returnUrl };
+    },
   };
 }

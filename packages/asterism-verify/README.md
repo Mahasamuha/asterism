@@ -158,6 +158,59 @@ sendInsufficientScope(res, config, ["admin"], "Admin scope required");
 
 A missing scope answers **403** with `WWW-Authenticate: Bearer realm="<aud>", resource_metadata="<url>", error="insufficient_scope", scope="admin"` (RFC 6750 §3.1) and a JSON `{ error, error_description }` body. `requireScopes` must run after the bearer middleware; with no `req.principal` it fails closed with the same 401 challenge. Scope strings that are not RFC 6749 scope tokens (printable ASCII only; no whitespace, `"` or backslash; not empty) throw when the middleware is created (or when `sendInsufficientScope` is called).
 
+## Account linking (T23)
+
+After a user consents, asterism can send the browser to a resource server's approved link URL so the server can link the user's backend account. The URL carries a `state` JWT, which is a bearer token: whoever holds the URL can complete the flow. If a victim opens a URL forwarded by an attacker, the module would link the victim's backend account to the attacker's asterism user. So the module must not act on `state` alone. The flow adds a proof that the browser finishing it is the one asterism authenticated as the user (PKCE, RFC 7636):
+
+1. Asterism redirects the browser to `GET <link_url>?state=<JWT>`. The module verifies the state, generates a PKCE verifier, stores it (and the state) in a cookie, and redirects the browser to `<issuer>/oauth/link/confirm?state=...&code_challenge=...&code_challenge_method=S256`.
+2. Asterism checks that the browser is the user's and redirects back to `<link_url>?code=<one-time code>`.
+3. The module reads and clears its cookie, then POSTs `code` and `code_verifier` to `<issuer>/oauth/link/redeem`. A 200 returns `{ sub, aud, jti }`; the module checks `aud` is its own identifier and that `sub` and `jti` match the state.
+4. Only then does the module run its backend sign-in and store the link for `sub`. Afterwards it redirects to `<issuer>/oauth/link/return?state=<original JWT>&outcome=linked|cancelled|error[&error_description=...]`.
+
+`verifier.link` does steps 1 to 3 and builds the step 4 URL; `createLinkHandlers` wraps it for Express.
+
+```ts
+import { createLinkHandlers, createVerifier, TokenValidationError } from "@mahasamuha/asterism-verify";
+
+const verifier = createVerifier(config);
+const link = createLinkHandlers(verifier);
+
+app.get("/asterism/link", async (req, res) => {
+  try {
+    if (typeof req.query.state === "string") return await link.start(req, res); // sets cookie, 302 to asterism
+    const { sub, returnUrl } = await link.finish(req, res); // redeemed and checked; clears the cookie
+    try {
+      await signInToBackendAndStoreLink(sub); // your code; nothing is linked before this point
+      res.redirect(returnUrl("linked"));
+    } catch {
+      res.redirect(returnUrl("error", "Could not sign in to the backend"));
+    }
+  } catch (err) {
+    if (!(err instanceof TokenValidationError)) throw err;
+    res.status(400).send("This link request could not be confirmed. Start again from your MCP client.");
+  }
+});
+```
+
+`start` and `finish` throw `TokenValidationError` on any failure: an invalid or expired state (the usual reasons), or `link_confirmation_failed` for a missing or malformed cookie, a code the issuer refuses, an unreachable issuer, or an `aud`, `sub` or `jti` mismatch. Render your own error page and do not link. Use `returnUrl("cancelled")` if the user backs out in your UI.
+
+Without Express, call `verifier.link.start(state)` (returns `{ redirectTo, cookie }`; send a 302 and a `Set-Cookie` header) and `verifier.link.finish(code, cookieHeader)` (returns `{ sub, jti, returnUrl, clearCookie }`; send `clearCookie` as a `Set-Cookie` header).
+
+The cookie is named `__Host-asterism-link` with `Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600`, and holds the verifier and state. It is not signed, on purpose: the verifier is itself the secret, and the `__Host-` prefix stops sibling subdomains from planting one. The module's link URL must therefore be served over https on a host that can set a `__Host-` cookie (no `Domain`, path `/`).
+
+`insecureCookies: true` in the verifier config drops the `__Host-` prefix and `Secure` so the flow works on `http://localhost`. **Use it for local development only.** Without those attributes the cookie can be planted over plain http and from sibling subdomains, which removes the protection described above. The issuer itself must still be https, or an http loopback host.
+
+If you do not use the helper, all of these are required. Asterism cannot enforce them; the module is responsible:
+
+- Verify the state with `verifier.verifyLinkState(state)` (signature, `typ` `link-state+jwt`, `iss`, your `aud`, `sub`, `jti`, unexpired `exp`).
+- Generate a PKCE S256 verifier (32 random bytes, base64url) per attempt, and keep it in a `__Host-` `Secure` `HttpOnly` cookie. Never take the verifier from the URL or any other attacker-controllable input.
+- Redeem the code at `/oauth/link/redeem` with that verifier before doing anything else, and treat anything other than a 200 with `{ sub, aud, jti }` as failure.
+- Check `aud` is your own identifier, and that `sub` and `jti` equal the state's.
+- Clear the cookie when the code comes back, whether or not redemption succeeds.
+- Never store a link, or sign in to the backend on the user's behalf, before redemption has succeeded.
+
+`verifyLinkState` itself uses the same keys, issuer and `audience` as `verify`; a missing `typ` is rejected, and access tokens and link states are not interchangeable. Missing or malformed `sub`, `jti` or `exp` give the reason `invalid_link_state`. It does not enforce single use of `jti`: asterism does that when the browser returns.
+
 ## Revocation
 
 Access tokens are self-contained JWTs that the proxy issues with a 15-minute lifetime (5 minutes with a short-lived scope such as `admin`). Revoking a grant at the proxy stops refresh, but an outstanding access token stays valid until it expires. That is the deliberate trade-off for not needing an introspection call on every request.

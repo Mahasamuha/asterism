@@ -6,6 +6,7 @@ import { expectTypeOf } from "vitest";
 import {
   buildProtectedResourceMetadata,
   createBearerAuthMiddleware,
+  createLinkHandlers,
   createVerifier,
   protectedResourceMetadataHandler,
   protectedResourceMetadataPath,
@@ -14,6 +15,13 @@ import {
   sendInsufficientScope,
   TokenValidationError,
   type AuthenticatedRequest,
+  type LinkConfirmation,
+  type LinkFinish,
+  type LinkHandlers,
+  type LinkHelper,
+  type LinkOutcome,
+  type LinkStart,
+  type LinkState,
   type Principal,
   type ProtectedResourceMetadataOptions,
   type ResourceScope,
@@ -22,18 +30,21 @@ import {
   type VerifierConfig,
 } from "./index.js";
 
-expectTypeOf<VerifierConfig>().toEqualTypeOf<{ issuer: string; audience: string; jwksUri?: string; maxStaleMs?: number; allowedActors?: readonly string[] }>();
+expectTypeOf<VerifierConfig>().toEqualTypeOf<{ issuer: string; audience: string; jwksUri?: string; maxStaleMs?: number; allowedActors?: readonly string[]; insecureCookies?: boolean }>();
 expectTypeOf<Principal>().toEqualTypeOf<{ subject: string; clientId: string; scopes: string[]; expiresAt: Date; actor?: { sub: string }; claims: Record<string, unknown> }>();
 expectTypeOf<Principal["actor"]>().toEqualTypeOf<{ sub: string } | undefined>();
 
 // Adding a reason is allowed; removing or renaming one is a breaking change.
 expectTypeOf<
-  "malformed" | "unknown_kid" | "jwks_unavailable" | "invalid_signature" | "invalid_token_type" | "invalid_issuer" | "array_audience" | "invalid_audience" | "expired" | "not_yet_valid" | "missing_claims" | "actor_not_allowed"
+  "malformed" | "unknown_kid" | "jwks_unavailable" | "invalid_signature" | "invalid_token_type" | "invalid_issuer" | "array_audience" | "invalid_audience" | "expired" | "not_yet_valid" | "missing_claims" | "actor_not_allowed" | "invalid_link_state" | "link_confirmation_failed"
 >().toExtend<TokenValidationReason>();
 
 expectTypeOf(createVerifier).parameters.toEqualTypeOf<[VerifierConfig]>();
 expectTypeOf(createVerifier).returns.toEqualTypeOf<Verifier>();
 expectTypeOf<Verifier["verify"]>().toEqualTypeOf<(token: string) => Promise<Principal>>();
+
+expectTypeOf<LinkState>().toEqualTypeOf<{ sub: string; jti: string; expiresAt: Date }>();
+expectTypeOf<Verifier["verifyLinkState"]>().toEqualTypeOf<(state: string) => Promise<LinkState>>();
 
 expectTypeOf(TokenValidationError).constructorParameters.toEqualTypeOf<[TokenValidationReason, string]>();
 expectTypeOf<TokenValidationError>().toExtend<Error>();
@@ -56,3 +67,17 @@ expectTypeOf(protectedResourceMetadataUrl).toEqualTypeOf<(audience: string) => s
 
 expectTypeOf<AuthenticatedRequest>().toExtend<Request>();
 expectTypeOf<AuthenticatedRequest["principal"]>().toEqualTypeOf<Principal | undefined>();
+
+expectTypeOf<Verifier["link"]>().toEqualTypeOf<LinkHelper>();
+expectTypeOf<LinkOutcome>().toEqualTypeOf<"linked" | "cancelled" | "error">();
+expectTypeOf<LinkStart>().toEqualTypeOf<{ redirectTo: string; cookie: string }>();
+expectTypeOf<LinkHelper["start"]>().toEqualTypeOf<(state: string) => Promise<LinkStart>>();
+expectTypeOf<LinkHelper["finish"]>().toEqualTypeOf<(code: string, cookieHeader: string | undefined) => Promise<LinkFinish>>();
+expectTypeOf<LinkHelper["clearCookie"]>().toEqualTypeOf<string>();
+expectTypeOf<LinkConfirmation>().toEqualTypeOf<{ sub: string; jti: string; returnUrl(outcome: LinkOutcome, errorDescription?: string): string }>();
+expectTypeOf<LinkFinish>().toExtend<LinkConfirmation>();
+expectTypeOf<LinkFinish["clearCookie"]>().toEqualTypeOf<string>();
+expectTypeOf(createLinkHandlers).parameters.toEqualTypeOf<[Verifier]>();
+expectTypeOf(createLinkHandlers).returns.toEqualTypeOf<LinkHandlers>();
+expectTypeOf<LinkHandlers["start"]>().toEqualTypeOf<(req: Request, res: Response) => Promise<void>>();
+expectTypeOf<LinkHandlers["finish"]>().toEqualTypeOf<(req: Request, res: Response) => Promise<LinkConfirmation>>();
