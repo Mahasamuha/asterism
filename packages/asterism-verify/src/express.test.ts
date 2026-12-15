@@ -415,7 +415,7 @@ describe("createLinkHandlers", () => {
   const REDEEM = `${ISS}/oauth/link/redeem`;
   const realFetch = globalThis.fetch;
   const linkState = (over: Record<string, unknown> = {}) =>
-    new SignJWT({ iss: ISS, aud: AUD, sub: "u1", jti: "n1", exp: NOW + 600, ...over } as never)
+    new SignJWT({ iss: ISS, resource: AUD, sub: "u1", jti: "n1", exp: NOW + 600, ...over } as never)
       .setProtectedHeader({ alg: "ES256", kid: key.kid, typ: "link-state+jwt" })
       .sign(key.privateKey);
 
@@ -432,7 +432,7 @@ describe("createLinkHandlers", () => {
 
   beforeEach(() => {
     vi.stubGlobal("fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
-      String(input) === REDEEM ? Promise.resolve(new Response(JSON.stringify({ sub: "u1", aud: AUD, jti: "n1" }))) : realFetch(input, init),
+      String(input) === REDEEM ? Promise.resolve(new Response(JSON.stringify({ sub: "u1", resource: AUD, jti: "n1" }))) : realFetch(input, init),
     );
   });
   afterEach(() => vi.unstubAllGlobals());

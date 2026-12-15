@@ -101,7 +101,8 @@ export interface LinkState {
 export interface Verifier {
   verify(token: string): Promise<Principal>;
   /** Verifies the `state` JWT asterism puts on a resource server's link URL (T23): signature
-   * against the issuer's JWKS, `typ` `link-state+jwt`, `iss`, `aud` = this server, `sub`, `jti`
+   * against the issuer's JWKS, `typ` `link-state+jwt`, `iss`, `resource` = this server (and no
+   * `aud` claim), `sub`, `jti`
    * and a future `exp`. Throws `TokenValidationError`. Does not enforce single use of `jti`. */
   verifyLinkState(state: string): Promise<LinkState>;
   /** Account-linking helper (T23): `start` at the link URL, `finish` when asterism sends the
@@ -116,13 +117,17 @@ interface TokenType {
   required: boolean;
   /** Shown in the rejection message. */
   name: string;
+  /** The claim that names this server. Access tokens use the registered `aud`. Link state uses
+   * the private `resource` and must carry no `aud` at all, so a leaked state can't pass as an
+   * access token at a module whose JWT check ignores `typ`. */
+  audienceClaim: "aud" | "resource";
 }
 
 // RFC 9068 §4: an access token's typ is "at+jwt" (case-insensitive, optionally the full media
 // type). A missing typ is accepted (proxies before this release did not set it).
-const ACCESS_TOKEN: TokenType = { pattern: /^(?:application\/)?at\+jwt$/i, required: false, name: "at+jwt" };
+const ACCESS_TOKEN: TokenType = { pattern: /^(?:application\/)?at\+jwt$/i, required: false, name: "at+jwt", audienceClaim: "aud" };
 // Link state has always carried a typ, so a missing one is rejected.
-const LINK_STATE: TokenType = { pattern: /^(?:application\/)?link-state\+jwt$/i, required: true, name: "link-state+jwt" };
+const LINK_STATE: TokenType = { pattern: /^(?:application\/)?link-state\+jwt$/i, required: true, name: "link-state+jwt", audienceClaim: "resource" };
 
 export function createVerifier(config: VerifierConfig): Verifier {
   const allowedActors = new Set(config.allowedActors ?? []);
@@ -194,12 +199,16 @@ export function createVerifier(config: VerifierConfig): Verifier {
       throw new TokenValidationError("invalid_signature", "Token signature verification failed");
     }
 
-    // Requirement 2 (§1): aud must be a single string. Reject an array
+    // Requirement 2 (§1): the audience must be a single string. Reject an array
     // outright, even one that happens to contain the right value.
-    if (Array.isArray(payload.aud)) {
+    if (tokenType.audienceClaim === "resource" && payload.aud !== undefined) {
+      throw new TokenValidationError("invalid_link_state", "Link state must not carry an aud claim");
+    }
+    const audience: unknown = payload[tokenType.audienceClaim];
+    if (Array.isArray(audience)) {
       throw new TokenValidationError("array_audience", "Token audience must be a single string, not an array");
     }
-    if (payload.aud !== config.audience) {
+    if (audience !== config.audience) {
       throw new TokenValidationError("invalid_audience", "Token audience does not match this server");
     }
     return payload;

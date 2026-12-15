@@ -407,7 +407,7 @@ describe("verify: claims", () => {
 
 describe("verifyLinkState", () => {
   const TYP = "link-state+jwt";
-  const linkClaims = (over: Record<string, unknown> = {}) => ({ iss: issuer, aud: AUD, sub: "user-1", jti: "nonce-1", iat: NOW, exp: NOW + 600, ...over });
+  const linkClaims = (over: Record<string, unknown> = {}) => ({ iss: issuer, resource: AUD, sub: "user-1", jti: "nonce-1", iat: NOW, exp: NOW + 600, ...over });
   const linkToken = (over: Record<string, unknown> = {}, header: Record<string, unknown> = { typ: TYP }) => sign(key, linkClaims(over), header);
 
   it("P0 returns sub, jti and expiresAt for a valid state", async () => {
@@ -431,10 +431,18 @@ describe("verifyLinkState", () => {
     expect(await reasonOf(createVerifier(config()).verifyLinkState(await linkToken({}, {})))).toBe("invalid_token_type");
   });
 
-  it("P0 rejects a wrong or array aud", async () => {
+  it("P0 rejects a wrong, array or missing resource", async () => {
     const v = createVerifier(config());
-    expect(await reasonOf(v.verifyLinkState(await linkToken({ aud: "https://other.example.test" })))).toBe("invalid_audience");
-    expect(await reasonOf(v.verifyLinkState(await linkToken({ aud: [AUD] })))).toBe("array_audience");
+    expect(await reasonOf(v.verifyLinkState(await linkToken({ resource: "https://other.example.test" })))).toBe("invalid_audience");
+    expect(await reasonOf(v.verifyLinkState(await linkToken({ resource: [AUD] })))).toBe("array_audience");
+    expect(await reasonOf(v.verifyLinkState(await linkToken({ resource: undefined })))).toBe("invalid_audience");
+  });
+
+  it("P0 rejects a state that carries any aud claim", async () => {
+    const v = createVerifier(config());
+    for (const aud of [AUD, "https://other.example.test", [AUD]]) {
+      expect(await reasonOf(v.verifyLinkState(await linkToken({ aud }))), JSON.stringify(aud)).toBe("invalid_link_state");
+    }
   });
 
   it("P0 rejects a wrong iss", async () => {
@@ -462,5 +470,8 @@ describe("verifyLinkState", () => {
     const v = createVerifier(config());
     expect(await reasonOf(v.verifyLinkState(await sign(key, claims(), { typ: "at+jwt" })))).toBe("invalid_token_type");
     expect(await reasonOf(v.verify(await linkToken({ client_id: "client-1" })))).toBe("invalid_token_type");
+    // Even with the right typ header, an access token's claims are not a link state, and vice versa.
+    expect(await reasonOf(v.verifyLinkState(await sign(key, claims({ jti: "n" }), { typ: TYP })))).toBe("invalid_link_state");
+    expect(await reasonOf(v.verify(await sign(key, linkClaims({ client_id: "client-1" }), { typ: "at+jwt" })))).toBe("invalid_audience");
   });
 });

@@ -37,7 +37,7 @@ export interface LinkFinish extends LinkConfirmation {
  * 1. `start(state)` at `GET <link_url>?state=...`: verifies the state, creates a PKCE verifier,
  *    and returns the redirect to asterism's confirm endpoint plus the cookie to set.
  * 2. `finish(code, cookieHeader)` at `GET <link_url>?code=...`: redeems the one-time code with
- *    the verifier from the cookie and checks that asterism confirmed the same user, audience
+ *    the verifier from the cookie and checks that asterism confirmed the same user, resource
  *    and link attempt.
  *
  * Both throw `TokenValidationError` on any failure. The module must then render its own error
@@ -98,7 +98,7 @@ export function createLinkHelper(config: VerifierConfig, verifyLinkState: (state
   const attributes = `Path=/; ${insecure ? "" : "Secure; "}HttpOnly; SameSite=Lax`;
   const clearCookie = `${name}=; ${attributes}; Max-Age=0`;
 
-  async function redeem(code: string, verifier: string): Promise<{ sub: string; aud: string; jti: string }> {
+  async function redeem(code: string, verifier: string): Promise<{ sub: string; resource: string; jti: string }> {
     try {
       assertSecureUrl(base, "Issuer");
     } catch (err) {
@@ -128,11 +128,11 @@ export function createLinkHelper(config: VerifierConfig, verifyLinkState: (state
     } catch {
       throw fail("Link redeem response is not valid JSON");
     }
-    const { sub, aud, jti } = (typeof json === "object" && json !== null ? json : {}) as Record<string, unknown>;
-    if (typeof sub !== "string" || typeof aud !== "string" || typeof jti !== "string") {
+    const { sub, resource, jti } = (typeof json === "object" && json !== null ? json : {}) as Record<string, unknown>;
+    if (typeof sub !== "string" || typeof resource !== "string" || typeof jti !== "string") {
       throw fail("Link redeem response is malformed");
     }
-    return { sub, aud, jti };
+    return { sub, resource, jti };
   }
 
   return {
@@ -161,7 +161,7 @@ export function createLinkHelper(config: VerifierConfig, verifyLinkState: (state
       const { verifier, state } = parseCookieValue(raw);
       const linkState = await verifyLinkState(state);
       const redeemed = await redeem(code, verifier);
-      if (redeemed.aud !== config.audience) throw fail("Link confirmation is for a different audience");
+      if (redeemed.resource !== config.audience) throw fail("Link confirmation is for a different resource");
       if (redeemed.sub !== linkState.sub) throw fail("Link confirmation is for a different user");
       if (redeemed.jti !== linkState.jti) throw fail("Link confirmation is for a different link attempt");
       return {

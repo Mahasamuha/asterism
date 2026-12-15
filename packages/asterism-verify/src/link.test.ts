@@ -18,11 +18,11 @@ let redeemFetch: Mock<(input: unknown, init?: RequestInit) => Promise<Response>>
 
 const config = (over: Partial<VerifierConfig> = {}): VerifierConfig => ({ issuer: ISS, audience: AUD, jwksUri: `${server.url}/jwks`, ...over });
 const linkToken = (over: Record<string, unknown> = {}, header: Record<string, unknown> = { typ: "link-state+jwt" }) =>
-  new SignJWT({ iss: ISS, aud: AUD, sub: "user-1", jti: "nonce-1", iat: NOW, exp: NOW + 600, ...over } as never)
+  new SignJWT({ iss: ISS, resource: AUD, sub: "user-1", jti: "nonce-1", iat: NOW, exp: NOW + 600, ...over } as never)
     .setProtectedHeader({ alg: key.alg, kid: key.kid, ...header })
     .sign(key.privateKey);
 
-const redeemOk = (body: unknown = { sub: "user-1", aud: AUD, jti: "nonce-1" }, status = 200) =>
+const redeemOk = (body: unknown = { sub: "user-1", resource: AUD, jti: "nonce-1" }, status = 200) =>
   new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
 async function reasonOf(promise: Promise<unknown>): Promise<TokenValidationReason> {
@@ -92,12 +92,13 @@ describe("link.start", () => {
     expect(redirectTo.startsWith(`${ISS}/oauth/link/confirm?`)).toBe(true);
   });
 
-  it("P0 rejects invalid, expired and wrong-audience state", async () => {
+  it("P0 rejects invalid, expired and wrong-resource state", async () => {
     const v = createVerifier(config());
     expect(await reasonOf(v.link.start("garbage"))).toBe("malformed");
     expect(await reasonOf(v.link.start(await linkToken({ exp: NOW - 1 })))).toBe("expired");
-    expect(await reasonOf(v.link.start(await linkToken({ aud: "https://other.example.test" })))).toBe("invalid_audience");
+    expect(await reasonOf(v.link.start(await linkToken({ resource: "https://other.example.test" })))).toBe("invalid_audience");
     expect(await reasonOf(v.link.start(await linkToken({}, { typ: "at+jwt" })))).toBe("invalid_token_type");
+    expect(await reasonOf(v.link.start(await linkToken({ aud: AUD })))).toBe("invalid_link_state");
   });
 });
 
@@ -163,12 +164,12 @@ describe("link.finish", () => {
     const bodies: Response[] = [
       redeemOk({}, 500),
       redeemOk("<html>", 200),
-      redeemOk({ sub: "user-1", aud: AUD }),
-      redeemOk({ sub: 1, aud: AUD, jti: "nonce-1" }),
+      redeemOk({ sub: "user-1", resource: AUD }),
+      redeemOk({ sub: 1, resource: AUD, jti: "nonce-1" }),
       redeemOk("null"),
       redeemOk("[]"),
-      redeemOk({ sub: "user-1", aud: AUD, jti: "nonce-1", pad: "x".repeat(5000) }),
-      new Response(JSON.stringify({ sub: "user-1", aud: AUD, jti: "nonce-1" }), { status: 201 }),
+      redeemOk({ sub: "user-1", resource: AUD, jti: "nonce-1", pad: "x".repeat(5000) }),
+      new Response(JSON.stringify({ sub: "user-1", resource: AUD, jti: "nonce-1" }), { status: 201 }),
     ];
     for (const res of bodies) {
       redeemFetch.mockResolvedValueOnce(res);
@@ -180,17 +181,27 @@ describe("link.finish", () => {
     expect(await reasonOf(v.link.finish("c", cookieHeader))).toBe("link_confirmation_failed");
   });
 
-  it("P0 rejects aud, sub and jti mismatches", async () => {
+  it("P0 rejects resource, sub and jti mismatches", async () => {
     const v = createVerifier(config());
     const { cookieHeader } = await started(v);
     for (const body of [
-      { sub: "user-1", aud: "https://other.example.test", jti: "nonce-1" },
-      { sub: "user-2", aud: AUD, jti: "nonce-1" },
-      { sub: "user-1", aud: AUD, jti: "nonce-2" },
+      { sub: "user-1", resource: "https://other.example.test", jti: "nonce-1" },
+      { sub: "user-2", resource: AUD, jti: "nonce-1" },
+      { sub: "user-1", resource: AUD, jti: "nonce-2" },
     ]) {
       redeemFetch.mockResolvedValueOnce(redeemOk(body));
       expect(await reasonOf(v.link.finish("c", cookieHeader)), JSON.stringify(body)).toBe("link_confirmation_failed");
     }
+  });
+
+  it("P0 does not follow a redirect from the redeem endpoint (real loopback server)", async () => {
+    server.routes["/oauth/link/redeem"] = { status: 302, headers: { location: `${server.url}/elsewhere` } };
+    server.routes["/elsewhere"] = { body: { sub: "user-1", resource: AUD, jti: "nonce-1" } };
+    const v = createVerifier(config({ issuer: server.url }));
+    const { cookieHeader } = await started(v, await linkToken({ iss: server.url }));
+    server.hits.length = 0;
+    expect(await reasonOf(v.link.finish("c", cookieHeader))).toBe("link_confirmation_failed");
+    expect(server.hits).toEqual(["/oauth/link/redeem"]);
   });
 
   it("P0 refuses a plain-http, non-loopback issuer", async () => {

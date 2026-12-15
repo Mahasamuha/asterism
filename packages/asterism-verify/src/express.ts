@@ -253,9 +253,9 @@ export function protectedResourceMetadataHandler(config: VerifierConfig, options
  *   resolves, then `res.redirect(returnUrl("linked"))`.
  *
  * Both throw `TokenValidationError` on any failure (bad or missing `state`/`code`/cookie, the
- * issuer refusing the code, mismatched user or audience). Catch it, render your own error page,
- * and do NOT link. `finish` clears the cookie even when it throws. Not async-error-safe by
- * itself: with Express 5 a rejected handler promise reaches your error middleware. */
+ * issuer refusing the code, mismatched user or resource). Catch it, render your own error page,
+ * and do NOT link. `finish` clears the cookie even when it throws. Express 5
+ * forwards a rejected handler promise to your error middleware. */
 export interface LinkHandlers {
   start(req: Request, res: Response): Promise<void>;
   finish(req: Request, res: Response): Promise<LinkConfirmation>;
