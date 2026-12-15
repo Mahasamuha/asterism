@@ -162,6 +162,8 @@ A missing scope answers **403** with `WWW-Authenticate: Bearer realm="<aud>", re
 
 After a user consents, asterism can send the browser to a resource server's approved link URL so the server can link the user's backend account. The URL carries a `state` JWT, which is a bearer token: whoever holds the URL can complete the flow. If a victim opens a URL forwarded by an attacker, the module would link the victim's backend account to the attacker's asterism user. So the module must not act on `state` alone. The flow adds a proof that the browser finishing it is the one asterism authenticated as the user (PKCE, RFC 7636):
 
+Publish the link URL with the metadata helpers' `linkUrl` option (`protectedResourceMetadataHandler(config, { scopes, linkUrl: "https://module.example/link" })`), which emits `link_url` and checks it against asterism's rules (https on the default port or http on a loopback host, no credentials or fragment, at most 2048 characters, not the issuer's origin). It takes effect only after an asterism operator approves it.
+
 1. Asterism redirects the browser to `GET <link_url>?state=<JWT>`. The module verifies the state, generates a PKCE verifier, stores it (and the state) in a cookie, and redirects the browser to `<issuer>/oauth/link/confirm?state=...&code_challenge=...&code_challenge_method=S256`.
 2. Asterism checks that the browser is the user's and redirects back to `<link_url>?code=<one-time code>`.
 3. The module reads and clears its cookie, then POSTs `code` and `code_verifier` to `<issuer>/oauth/link/redeem`. A 200 returns `{ sub, resource, jti }`; the module checks `resource` is its own identifier and that `sub` and `jti` match the state.

@@ -54,6 +54,11 @@ Add `link_url` to the RFC 9728 protected-resource metadata:
 }
 ```
 
+With asterism-verify, pass `linkUrl` to `buildProtectedResourceMetadata` or
+`protectedResourceMetadataHandler`; it emits `link_url` and checks the rules
+below when the document is built, so a bad URL fails at startup rather than at
+approval.
+
 Constraints (the same validator runs on metadata and on a value an admin
 types):
 

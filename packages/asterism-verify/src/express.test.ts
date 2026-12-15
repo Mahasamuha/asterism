@@ -362,6 +362,47 @@ describe("buildProtectedResourceMetadata", () => {
   });
 });
 
+describe("buildProtectedResourceMetadata linkUrl", () => {
+  const build = (linkUrl: string) => buildProtectedResourceMetadata(cfg(), { scopesSupported: ["read"], linkUrl });
+
+  it("P1 emits link_url, and omits it when not given", () => {
+    expect(build("https://module.example/link").link_url).toBe("https://module.example/link");
+    expect(buildProtectedResourceMetadata(cfg(), { scopesSupported: ["read"] })).not.toHaveProperty("link_url");
+  });
+
+  it("P1 accepts http on a loopback host, any port", () => {
+    for (const url of ["http://localhost:3001/link", "http://127.0.0.1/link", "http://[::1]:8080/link"]) {
+      expect(build(url).link_url).toBe(url);
+    }
+  });
+
+  it("P1 rejects what asterism would reject", () => {
+    const issuerOrigin = new URL(ISS).origin;
+    for (const url of [
+      "",
+      "/relative",
+      "http://module.example/link",
+      "https://module.example:8443/link",
+      "https://user:pw@module.example/link",
+      "https://module.example/link#frag",
+      "https://module.example/link#",
+      "https://module.example/li\u202enk",
+      `https://module.example/${"a".repeat(2048)}`,
+      `${issuerOrigin}/link`,
+    ]) {
+      expect(() => build(url), url).toThrow(/Invalid linkUrl/);
+    }
+  });
+
+  it("P1 the handler serves it", async () => {
+    const handler = protectedResourceMetadataHandler(cfg(), { scopesSupported: ["read"], linkUrl: "https://module.example/link" });
+    const json = vi.fn();
+    const res = { json, set: vi.fn().mockReturnThis(), setHeader: vi.fn(), status: vi.fn().mockReturnThis() };
+    await handler({} as Request, res as unknown as ExpressResponse, vi.fn());
+    expect(json.mock.calls[0]?.[0]).toMatchObject({ link_url: "https://module.example/link" });
+  });
+});
+
 describe("sendInsufficientScope", () => {
   it("P0 answers 403 with the exact challenge and JSON body", async () => {
     const res = await get({}, "/send");

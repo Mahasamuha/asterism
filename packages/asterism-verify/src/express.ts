@@ -37,9 +37,16 @@ export interface ProtectedResourceMetadataOptions {
    * there (Claude.ai) ask for it and asterism issues them refresh tokens. It is the proxy's own
    * scope, not this server's, so it never appears in `asterism_scopes`. */
   offlineAccess?: boolean;
+  /** Emitted as `link_url`: where asterism sends users after consent to link their account in
+   * this server's backend (see `Verifier.link`). It takes effect only once an asterism operator
+   * approves it. Must be `https:` on the default port, or `http:` on a loopback host for local
+   * development; no credentials or fragment, at most 2048 characters, and not on the issuer's
+   * origin. Checked here with the same rules asterism applies. */
+  linkUrl?: string;
 }
 
 const MAX_SCOPES = 50;
+const MAX_LINK_URL = 2048;
 const MAX_DESCRIPTION = 300;
 const MAX_RESOURCE_NAME = 200;
 /** The proxy's protocol scopes; a server must not declare them as its own. */
@@ -177,7 +184,8 @@ export function requireScopes(config: VerifierConfig, ...scopes: string[]): Requ
  * when false). Throws on invalid
  * options, on both `scopes` and `scopesSupported`, and on an invalid scope string. */
 export function buildProtectedResourceMetadata(config: VerifierConfig, options: ProtectedResourceMetadataOptions = {}): Record<string, unknown> {
-  const { resourceName, scopes, scopesSupported, offlineAccess } = options;
+  const { resourceName, scopes, scopesSupported, offlineAccess, linkUrl } = options;
+  if (linkUrl !== undefined) assertLinkUrl(linkUrl, config.issuer);
   if (resourceName !== undefined && (typeof resourceName !== "string" || resourceName.length === 0 || resourceName.length > MAX_RESOURCE_NAME)) {
     throw new Error(`Invalid resourceName: must be a non-empty string of at most ${MAX_RESOURCE_NAME} characters`);
   }
@@ -218,6 +226,7 @@ export function buildProtectedResourceMetadata(config: VerifierConfig, options: 
     authorization_servers: [config.issuer],
     bearer_methods_supported: ["header"],
     ...(advertised && { scopes_supported: advertised }),
+    ...(linkUrl !== undefined && { link_url: linkUrl }),
     ...(scopes && {
       asterism_scopes: scopes.map((s) => ({
         name: s.name,
@@ -228,6 +237,28 @@ export function buildProtectedResourceMetadata(config: VerifierConfig, options: 
       })),
     }),
   };
+}
+
+/** The rules asterism applies to `link_url` (resource-servers/metadata.ts parseLinkUrl), so a
+ * module finds out at startup rather than when the operator's approval fails. */
+function assertLinkUrl(value: unknown, issuer: string): void {
+  const invalid = (why: string) => new Error(`Invalid linkUrl: ${why}`);
+  if (typeof value !== "string" || value === "" || value.length > MAX_LINK_URL) {
+    throw invalid(`must be a non-empty string of at most ${MAX_LINK_URL} characters`);
+  }
+  if (UNSAFE_TEXT.test(value)) throw invalid("must not contain control, formatting or line-separator characters");
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw invalid("must be an absolute URL");
+  }
+  const loopbackHttp = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !loopbackHttp) throw invalid("must be an https: URL (or http: on a loopback host)");
+  if (url.port !== "" && !loopbackHttp) throw invalid("must use the default https port (443)");
+  if (url.username !== "" || url.password !== "") throw invalid("must not contain credentials");
+  if (url.hash !== "" || value.includes("#")) throw invalid("must not contain a fragment");
+  if (url.origin === new URL(issuer).origin) throw invalid("must not point at the authorization server");
 }
 
 /** RFC 9728 OAuth 2.0 Protected Resource Metadata for this server. Mount at
