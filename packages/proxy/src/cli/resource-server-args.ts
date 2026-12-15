@@ -4,7 +4,7 @@
 export const USAGE = `Usage:
   resource-server list
   resource-server show <identifier>
-  resource-server approve <identifier> [--name X] [--internal] [--release-claims a,b]
+  resource-server approve <identifier> [--name X] [--internal] [--release-claims a,b] [--yes]
   resource-server set <identifier> [--name X] [--release-claims a,b] [--enable|--disable] [--internal|--no-internal]
   resource-server policy <identifier> <scope> [--short-lived|--no-short-lived] [--fresh-sign-in|--no-fresh-sign-in]
                          [--require-groups a,b|--no-require-groups] [--description X|--no-description]
@@ -18,7 +18,7 @@ export type ResourceServerCommand =
   | { command: "list" }
   | { command: "show" | "refresh" | "remove"; identifier: string }
   | { command: "accept"; identifier: string; fingerprint: string }
-  | { command: "approve"; identifier: string; name?: string; internal: boolean; releaseClaims: string[] }
+  | { command: "approve"; identifier: string; name?: string; internal: boolean; releaseClaims: string[]; yes: boolean }
   | { command: "set"; identifier: string; name?: string; releaseClaims?: string[]; enabled?: boolean; internal?: boolean }
   | {
       command: "policy";
@@ -32,14 +32,14 @@ export type ResourceServerCommand =
     };
 
 const VALUE_FLAGS = new Set(["--name", "--release-claims", "--require-groups", "--description"]);
-const BOOLEAN_FLAGS = new Set(["--internal", "--no-internal", "--enable", "--disable", "--short-lived", "--no-short-lived", "--fresh-sign-in", "--no-fresh-sign-in", "--no-require-groups", "--no-description"]);
+const BOOLEAN_FLAGS = new Set(["--internal", "--yes", "--no-internal", "--enable", "--disable", "--short-lived", "--no-short-lived", "--fresh-sign-in", "--no-fresh-sign-in", "--no-require-groups", "--no-description"]);
 
 const ALLOWED: Record<string, string[]> = {
   list: [],
   show: [],
   refresh: [],
   remove: [],
-  approve: ["--name", "--internal", "--release-claims"],
+  approve: ["--name", "--internal", "--release-claims", "--yes"],
   set: ["--name", "--release-claims", "--enable", "--disable", "--internal", "--no-internal"],
   accept: [],
   policy: ["--short-lived", "--no-short-lived", "--fresh-sign-in", "--no-fresh-sign-in", "--require-groups", "--no-require-groups", "--description", "--no-description"],
@@ -112,6 +112,7 @@ export function parseResourceServerArgs(argv: string[]): ResourceServerCommand {
         ...(name !== undefined ? { name } : {}),
         internal: flags.has("--internal"),
         releaseClaims: splitList(value("--release-claims") ?? ""),
+        yes: flags.has("--yes"),
       };
     }
     case "set": {

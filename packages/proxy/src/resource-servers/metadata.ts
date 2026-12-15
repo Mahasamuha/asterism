@@ -21,6 +21,10 @@ export interface ResourceMetadata {
   scopesSupported: string[];
   /** False when `asterism_scopes` was absent and the scopes were derived from `scopes_supported`. */
   hasScopeDescriptions: boolean;
+  /** Optional `link_url`: where a user is sent after consent to link a backend
+   * account. Only a proposal: it takes effect when an operator approves it
+   * (ResourceServer.linkUrl), never straight from here. */
+  linkUrl?: string;
 }
 
 export class ResourceMetadataError extends Error {}
@@ -36,6 +40,7 @@ const MIN_TTL_MS = 5 * 60 * 1000;
 const RESOURCE_NAME_MAX_LENGTH = 200;
 const DESCRIPTION_MAX_LENGTH = 300;
 const MAX_SCOPES = 50;
+export const LINK_URL_MAX_LENGTH = 2048;
 const WELL_KNOWN_SEGMENT = "/.well-known/oauth-protected-resource";
 
 // RFC 6749 §3.3 scope-token: one or more of %x21 / %x23-5B / %x5D-7E.
@@ -107,6 +112,51 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 // Own-property read, so "__proto__" / "constructor" style keys are never inherited.
 function member(obj: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+/**
+ * The one validator for a link URL, used for the published `link_url` and for
+ * an operator's hand-entered one: an absolute https: URL on the default port
+ * (the same port-443-only rule the fetch path applies, clients/safe-fetch.ts
+ * checkPort), no credentials, no fragment, and not on this issuer's own origin
+ * (asterism never sends a user to itself as a link page). The URL parser drops
+ * an explicit ":443", so any remaining port is a non-default one. The one
+ * exception is local development: http: on a loopback host, any port (the same
+ * allowance parseIdentifier makes). Returns the URL as given.
+ */
+export function parseLinkUrl(value: unknown, issuer: string, where = "link_url"): string {
+  if (typeof value !== "string" || value === "" || value.length > LINK_URL_MAX_LENGTH) {
+    throw new ResourceMetadataError(`${where} must be a non-empty string of at most ${LINK_URL_MAX_LENGTH} characters`);
+  }
+  displayText(value, where);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new ResourceMetadataError(`${where} must be an absolute URL`);
+  }
+  const loopbackHttp = url.protocol === "http:" && isLoopbackHost(url.hostname);
+  if (url.protocol !== "https:" && !loopbackHttp) throw new ResourceMetadataError(`${where} must be an https: URL (or http: on a loopback host)`);
+  if (url.port !== "" && !loopbackHttp) throw new ResourceMetadataError(`${where} must use the default https port (443)`);
+  if (url.username !== "" || url.password !== "") throw new ResourceMetadataError(`${where} must not contain credentials`);
+  if (url.hash !== "" || value.includes("#")) throw new ResourceMetadataError(`${where} must not contain a fragment`);
+  if (url.origin === new URL(issuer).origin) throw new ResourceMetadataError(`${where} must not point at this authorization server (${url.origin})`);
+  return value;
+}
+
+/** A non-blocking warning when a link URL is on a different origin than the
+ * resource identifier, or null when the origins match (or either is unparseable).
+ * A link page on another origin is legitimate (a separate sign-up site), but it
+ * is where users are sent after consent, so the operator should see it. */
+export function linkUrlOriginWarning(identifier: string, linkUrl: string | null): string | null {
+  if (linkUrl === null) return null;
+  try {
+    const link = new URL(linkUrl).origin;
+    const resource = new URL(identifier).origin;
+    return link === resource ? null : `The link URL is on ${link}, not on this server's own origin (${resource}). Check that you trust it: users are sent there after consent.`;
+  } catch {
+    return null;
+  }
 }
 
 function scopeToken(value: unknown, where: string): string {
@@ -234,7 +284,11 @@ export function validateResourceMetadata(identifier: string, issuer: string, raw
   }
   if (scopes.length === 0) throw new ResourceMetadataError("Metadata declares no scopes");
 
-  return { resource, resourceName, scopes, scopesSupported, hasScopeDescriptions };
+  // Invalid optional fields reject the document (as resource_name does).
+  const rawLink = member(raw, "link_url");
+  const linkUrl = rawLink === undefined ? undefined : parseLinkUrl(rawLink, issuer);
+
+  return { resource, resourceName, scopes, scopesSupported, hasScopeDescriptions, ...(linkUrl !== undefined ? { linkUrl } : {}) };
 }
 
 /** Fetches and validates the metadata for an operator-approved identifier. */

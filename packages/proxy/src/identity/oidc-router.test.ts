@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const oidc = vi.hoisted(() => ({ handleUpstreamCallback: vi.fn() }));
-const db = vi.hoisted(() => ({ prisma: { authorizationRequest: { findUniqueOrThrow: vi.fn() }, user: { findUniqueOrThrow: vi.fn() } } }));
+const db = vi.hoisted(() => ({ prisma: { authorizationRequest: { findFirst: vi.fn() }, user: { findUniqueOrThrow: vi.fn() } } }));
 vi.mock("./oidc.js", () => oidc);
 vi.mock("../db.js", () => db);
 
@@ -24,7 +24,7 @@ beforeEach(() => {
     return { authRequestHandle: "h/1", userId: "u1" };
   });
   db.prisma.user.findUniqueOrThrow.mockResolvedValue({ sessionEpoch: 2 });
-  db.prisma.authorizationRequest.findUniqueOrThrow.mockResolvedValue({ handle: "h/1", flowType: "oauth", redirectUri: "https://c.example.test/cb", state: "xyz" });
+  db.prisma.authorizationRequest.findFirst.mockResolvedValue({ handle: "h/1", flowType: "oauth", redirectUri: "https://c.example.test/cb", state: "xyz" });
 });
 
 /** A browser that started flow h/1, unless `bound` is false. */
@@ -50,15 +50,15 @@ describe("GET /oauth/callback", () => {
 
   it("P0 the re-authentication marker is set only for a flow that required a fresh login", async () => {
     const flow = { handle: "h/1", flowType: "self_login", redirectUri: "urn:mcp-auth:self-login", state: "/admin/clients" };
-    db.prisma.authorizationRequest.findUniqueOrThrow.mockResolvedValue({ ...flow, requireFreshLogin: true });
+    db.prisma.authorizationRequest.findFirst.mockResolvedValue({ ...flow, requireFreshLogin: true });
     const fresh = (await callback()).headers.getSetCookie().join();
     expect(fresh).toMatch(/reauth=s%3Au1\./);
     expect(fresh).toMatch(/reauth=[^;]*; Max-Age=600; Path=\/;/);
 
-    db.prisma.authorizationRequest.findUniqueOrThrow.mockResolvedValue({ ...flow, requireFreshLogin: false });
+    db.prisma.authorizationRequest.findFirst.mockResolvedValue({ ...flow, requireFreshLogin: false });
     expect((await callback()).headers.getSetCookie().join()).not.toContain("reauth=");
 
-    db.prisma.authorizationRequest.findUniqueOrThrow.mockResolvedValue({ handle: "h/1", flowType: "oauth", redirectUri: "https://c.example.test/cb", state: "xyz", requireFreshLogin: false });
+    db.prisma.authorizationRequest.findFirst.mockResolvedValue({ handle: "h/1", flowType: "oauth", redirectUri: "https://c.example.test/cb", state: "xyz", requireFreshLogin: false });
     expect((await callback()).headers.getSetCookie().join()).not.toContain("reauth=");
   });
 
@@ -67,24 +67,24 @@ describe("GET /oauth/callback", () => {
     expect(res.status).toBe(400);
     expect(await res.text()).toContain("Sign-in failed");
     expect(res.headers.getSetCookie()).toEqual([]);
-    expect(db.prisma.authorizationRequest.findUniqueOrThrow).not.toHaveBeenCalled();
+    expect(db.prisma.authorizationRequest.findFirst).not.toHaveBeenCalled();
   });
 
   it("P0 a self-login flow sets a session and returns to the stored path (default /grants)", async () => {
-    db.prisma.authorizationRequest.findUniqueOrThrow.mockResolvedValue({ handle: "h/1", flowType: "self_login", redirectUri: "urn:mcp-auth:self-login", state: "/grants/abc" });
+    db.prisma.authorizationRequest.findFirst.mockResolvedValue({ handle: "h/1", flowType: "self_login", redirectUri: "urn:mcp-auth:self-login", state: "/grants/abc" });
     const res = await callback();
     expect(res.headers.get("location")).toBe("/grants/abc");
     expect(res.headers.getSetCookie().join()).toMatch(/^session=s%3Au1\.2\./);
-    db.prisma.authorizationRequest.findUniqueOrThrow.mockResolvedValue({ handle: "h/1", flowType: "self_login", redirectUri: "urn:mcp-auth:self-login", state: "" });
+    db.prisma.authorizationRequest.findFirst.mockResolvedValue({ handle: "h/1", flowType: "self_login", redirectUri: "urn:mcp-auth:self-login", state: "" });
     expect((await callback()).headers.get("location")).toBe("/grants");
     for (const evil of ["https://evil.example.test/", "//evil.example.test", "/\\evil.example.test", "javascript:alert(1)"]) {
-      db.prisma.authorizationRequest.findUniqueOrThrow.mockResolvedValue({ handle: "h/1", flowType: "self_login", redirectUri: "urn:mcp-auth:self-login", state: evil });
+      db.prisma.authorizationRequest.findFirst.mockResolvedValue({ handle: "h/1", flowType: "self_login", redirectUri: "urn:mcp-auth:self-login", state: evil });
       expect((await callback()).headers.get("location")).toBe("/grants");
     }
   });
 
   it("M3: an oauth flow whose redirectUri is the self-login sentinel still goes to consent, never to state", async () => {
-    db.prisma.authorizationRequest.findUniqueOrThrow.mockResolvedValue({ handle: "h/1", flowType: "oauth", redirectUri: "urn:mcp-auth:self-login", state: "https://evil.example.test/" });
+    db.prisma.authorizationRequest.findFirst.mockResolvedValue({ handle: "h/1", flowType: "oauth", redirectUri: "urn:mcp-auth:self-login", state: "https://evil.example.test/" });
     expect((await callback()).headers.get("location")).toBe("/oauth/consent?flow=h%2F1");
   });
 

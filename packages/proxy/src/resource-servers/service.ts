@@ -11,8 +11,8 @@ import { loadRegistry } from "../resource-registry.js";
 import { writeAudit } from "../admin/audit.js";
 import { revokeGrantsWhere } from "../oauth/revoke-grants.js";
 import { releaseClaimsProblem } from "../reserved-claims.js";
-import { fetchResourceMetadata, type ResourceMetadata } from "./metadata.js";
-import { mergeMetadata, pendingChanges, pendingFingerprint, snapshotChanged, snapshotScopes, snapshotView, widens, type PendingChange } from "./metadata-changes.js";
+import { fetchResourceMetadata, linkUrlOriginWarning, parseLinkUrl, ResourceMetadataError, type ResourceMetadata } from "./metadata.js";
+import { mergeMetadata, pendingChanges, pendingFingerprint, snapshotChanged, snapshotLinkUrl, snapshotScopes, snapshotView, widens, type PendingChange } from "./metadata-changes.js";
 
 const log = createLogger("resource-servers");
 
@@ -54,6 +54,8 @@ export interface PendingMetadata {
   /** What accepting must quote, so only the changes the operator saw are accepted. */
   fingerprint: string;
   changes: PendingChange[];
+  /** Origin warning for the pending link_url, if it has one (metadata.ts linkUrlOriginWarning). */
+  linkWarning: string | null;
 }
 
 export interface ResourceServerStatus {
@@ -73,6 +75,13 @@ export interface ResourceServerStatus {
   snapshotAgeSeconds: number | null;
   lastFetchError: string | null;
   lastFetchAttemptAt: Date | null;
+  /** The admin-approved link endpoint users are sent to after consent; the only value the flow uses. */
+  linkUrl: string | null;
+  linkPolicy: "required" | "optional";
+  /** The link_url in the approved metadata snapshot (what the server publishes; informational). */
+  publishedLinkUrl: string | null;
+  /** Origin warning for the stored linkUrl (non-blocking), or null. */
+  linkWarning: string | null;
   scopes: ScopeStatus[];
   /** Policy rows for scopes the server does not declare (they have no effect). */
   undeclaredPolicies: UndeclaredPolicy[];
@@ -86,7 +95,7 @@ function pendingOf(row: ServerRow): PendingMetadata | null {
   if (row.pendingMetadata === null) return null;
   const changes = pendingChanges(row.metadata, row.pendingMetadata);
   if (changes.length === 0) return null;
-  return { since: row.pendingSince ?? row.updatedAt, fingerprint: pendingFingerprint(row.pendingMetadata), changes };
+  return { since: row.pendingSince ?? row.updatedAt, fingerprint: pendingFingerprint(row.pendingMetadata), changes, linkWarning: linkUrlOriginWarning(row.identifier, snapshotLinkUrl(row.pendingMetadata)) };
 }
 
 function statusOf(row: ServerRow, now = new Date()): ResourceServerStatus {
@@ -108,6 +117,10 @@ function statusOf(row: ServerRow, now = new Date()): ResourceServerStatus {
     snapshotAgeSeconds: row.metadataFetchedAt ? Math.max(0, Math.round((now.getTime() - row.metadataFetchedAt.getTime()) / 1000)) : null,
     lastFetchError: row.lastFetchError,
     lastFetchAttemptAt: row.lastFetchAttemptAt,
+    linkUrl: row.linkUrl,
+    linkPolicy: row.linkPolicy,
+    publishedLinkUrl: snapshotLinkUrl(row.metadata),
+    linkWarning: linkUrlOriginWarning(row.identifier, row.linkUrl),
     scopes: (declared ?? []).map((s) => {
       const p = policies.get(s.name);
       const freshSignIn = s.freshSignIn || (p?.freshSignIn ?? false);
@@ -140,6 +153,8 @@ function policyOf(row: ServerRow) {
     enabled: row.enabled,
     internal: row.internal,
     releaseClaims: row.releaseClaims,
+    linkUrl: row.linkUrl,
+    linkPolicy: row.linkPolicy,
     scopePolicies: row.scopePolicies
       .map((p) => ({ scopeName: p.scopeName, shortLived: p.shortLived, freshSignIn: p.freshSignIn, requireGroups: p.requireGroups, descriptionOverride: p.descriptionOverride }))
       .sort((a, b) => a.scopeName.localeCompare(b.scopeName)),
@@ -202,7 +217,9 @@ export async function getResourceServer(identifier: string): Promise<ResourceSer
   return statusOf(await requireServer(identifier));
 }
 
-export type PreviewResult = { ok: true; metadata: ResourceMetadata } | { ok: false; error: string };
+/** `fingerprint` identifies the document shown (metadata-changes.ts pendingFingerprint);
+ * approving needs the same one. `linkWarning` is the link URL's origin warning, if any. */
+export type PreviewResult = { ok: true; metadata: ResourceMetadata; fingerprint: string; linkWarning: string | null } | { ok: false; error: string };
 
 /** Fetches and validates a candidate's metadata without storing anything. For
  * the admin UI's "add" step. The identifier is not approved yet, so this is
@@ -210,7 +227,7 @@ export type PreviewResult = { ok: true; metadata: ResourceMetadata } | { ok: fal
 export async function previewResourceServer(identifier: string, internal: boolean): Promise<PreviewResult> {
   try {
     const { metadata } = await fetchResourceMetadata(identifier.trim(), { issuer: config.issuerUrl, internal });
-    return { ok: true, metadata };
+    return { ok: true, metadata, fingerprint: pendingFingerprint(metadata), linkWarning: linkUrlOriginWarning(metadata.resource, metadata.linkUrl ?? null) };
   } catch (err) {
     return { ok: false, error: (err as Error).message };
   }
@@ -221,21 +238,34 @@ export interface ApproveParams {
   displayName?: string | undefined;
   internal: boolean;
   releaseClaims: string[];
+  /** The fingerprint of the metadata the operator reviewed (PreviewResult.fingerprint). */
+  fingerprint: string;
+}
+
+/** Whether an identifier is already an approved resource server. */
+export async function isResourceServerApproved(identifier: string): Promise<boolean> {
+  return (await prisma.resourceServer.findUnique({ where: { identifier: identifier.trim() }, select: { id: true } })) !== null;
 }
 
 /** Approves a new server. Its metadata is fetched and validated first: a server
- * that cannot describe itself to this issuer cannot be approved. */
+ * that cannot describe itself to this issuer cannot be approved. The fresh
+ * fetch must match the one the operator reviewed (`fingerprint`), so a
+ * link_url swapped in between is not approved unseen. */
 export async function approveResourceServer(params: ApproveParams, actor: string): Promise<ResourceServerStatus> {
   const identifier = params.identifier.trim();
   const releaseClaims = checkReleaseClaims(params.releaseClaims);
   const alreadyApproved = () => new ResourceServerError(`${identifier} is already approved`);
-  if (await prisma.resourceServer.findUnique({ where: { identifier }, select: { id: true } })) throw alreadyApproved();
+  if (await isResourceServerApproved(identifier)) throw alreadyApproved();
 
   let fetched: Awaited<ReturnType<typeof fetchResourceMetadata>>;
   try {
     fetched = await fetchResourceMetadata(identifier, { issuer: config.issuerUrl, internal: params.internal });
   } catch (err) {
     throw new ResourceServerError(`Cannot approve ${identifier}: ${(err as Error).message}`);
+  }
+
+  if (pendingFingerprint(fetched.metadata) !== params.fingerprint) {
+    throw new ResourceServerError("The server's metadata changed since you reviewed it; review it again");
   }
 
   const displayName = checkDisplayName(params.displayName ?? fetched.metadata.resourceName ?? hostOf(identifier));
@@ -249,6 +279,8 @@ export async function approveResourceServer(params: ApproveParams, actor: string
           displayName,
           internal: params.internal,
           releaseClaims,
+          // Approving the server is approving what the operator was shown, link_url included.
+          linkUrl: fetched.metadata.linkUrl ?? null,
           metadata: fetched.metadata as unknown as Prisma.InputJsonValue,
           metadataFetchedAt: now,
           metadataExpiresAt: fetched.expiresAt,
@@ -303,6 +335,52 @@ export async function updateResourceServer(identifier: string, params: UpdatePar
   });
   await loadRegistry();
   log.info({ identifier, actor, fields: Object.keys(data) }, "Resource server updated");
+  return statusOf(row);
+}
+
+export interface LinkParams {
+  /** Null clears it. */
+  linkUrl?: string | null;
+  linkPolicy?: "required" | "optional";
+}
+
+/** Sets the admin-approved link URL and/or policy. The URL goes through the
+ * same validator as a published link_url (metadata.ts parseLinkUrl). `required`
+ * without a URL is refused, whichever of the two the call changes. */
+export async function setLinkConfig(identifier: string, params: LinkParams, actor: string): Promise<ResourceServerStatus> {
+  const before = await requireServer(identifier);
+  let linkUrl = before.linkUrl;
+  if (params.linkUrl !== undefined) {
+    if (params.linkUrl === null) linkUrl = null;
+    else {
+      try {
+        linkUrl = parseLinkUrl(params.linkUrl.trim(), config.issuerUrl, "The link URL");
+      } catch (err) {
+        if (err instanceof ResourceMetadataError) throw new ResourceServerError(err.message);
+        throw err;
+      }
+    }
+  }
+  const linkPolicy = params.linkPolicy ?? before.linkPolicy;
+  if (linkPolicy === "required" && linkUrl === null) {
+    throw new ResourceServerError("A required link step needs a link URL; set one, or choose optional");
+  }
+  if (linkUrl === before.linkUrl && linkPolicy === before.linkPolicy) throw new ResourceServerError("Nothing to change");
+
+  const row = await prisma.$transaction(async (tx) => {
+    const updated = await tx.resourceServer.update({ where: { identifier }, data: { linkUrl, linkPolicy }, include: { scopePolicies: true } });
+    await writeAudit(tx, {
+      actor,
+      action: "resource-server.link",
+      target: identifier,
+      before: { linkUrl: before.linkUrl, linkPolicy: before.linkPolicy },
+      after: { linkUrl: updated.linkUrl, linkPolicy: updated.linkPolicy },
+    });
+    await notifyRegistryChanged(tx);
+    return updated;
+  });
+  await loadRegistry();
+  log.info({ identifier, actor }, "Link configuration set");
   return statusOf(row);
 }
 
@@ -452,12 +530,31 @@ export async function acceptPendingMetadata(identifier: string, fingerprint: str
     if (pendingFingerprint(current.pendingMetadata) !== fingerprint) {
       throw new ResourceServerError("The pending changes have changed since you reviewed them; review them again");
     }
+    // Rule: when the accepted document's link_url differs from the approved
+    // one's, the stored linkUrl becomes the new value (null if it was dropped).
+    // When it does not differ, an operator-entered linkUrl is left alone.
+    const fromLink = snapshotLinkUrl(current.metadata);
+    const toLink = snapshotLinkUrl(current.pendingMetadata);
+    const linkChanged = fromLink !== toLink;
+    // A dropped link_url would store null; with a required policy that is the
+    // state setLinkConfig refuses (the link step silently off while the page says required).
+    if (linkChanged && toLink === null && current.linkPolicy === "required") {
+      throw new ResourceServerError(
+        "The pending metadata drops link_url, but the link policy is required, which needs a URL. Switch the policy to optional (or set a link URL by hand), then accept again"
+      );
+    }
     const updated = await tx.resourceServer.update({
       where: { identifier },
-      data: { metadata: current.pendingMetadata, pendingMetadata: Prisma.DbNull, pendingSince: null },
+      data: { metadata: current.pendingMetadata, pendingMetadata: Prisma.DbNull, pendingSince: null, ...(linkChanged ? { linkUrl: toLink } : {}) },
       include: { scopePolicies: true },
     });
-    await writeAudit(tx, { actor, action: "resource-server.accept-metadata", target: identifier, before: snapshotView(current.metadata), after: snapshotView(updated.metadata) });
+    await writeAudit(tx, {
+      actor,
+      action: "resource-server.accept-metadata",
+      target: identifier,
+      before: { ...snapshotView(current.metadata), ...(linkChanged ? { storedLinkUrl: current.linkUrl } : {}) },
+      after: { ...snapshotView(updated.metadata), ...(linkChanged ? { storedLinkUrl: updated.linkUrl } : {}) },
+    });
     await notifyRegistryChanged(tx);
     return updated;
   });

@@ -20,7 +20,7 @@ Commands:
   local-user set-admin <username> on|off
   resource-server list
   resource-server show <identifier>
-  resource-server approve <identifier> [--name X] [--internal] [--release-claims a,b]
+  resource-server approve <identifier> [--name X] [--internal] [--release-claims a,b] [--yes]
   resource-server set <identifier> [--name X] [--release-claims a,b] [--enable|--disable] [--internal|--no-internal]
   resource-server policy <identifier> <scope> [--short-lived|--no-short-lived] [--fresh-sign-in|--no-fresh-sign-in]
                          [--require-groups a,b|--no-require-groups] [--description X|--no-description]

@@ -61,6 +61,7 @@ const HELP: Record<string, string> = {
   token_exchange_total: "RFC 8693 token exchange requests by outcome (issued, or the OAuth error code).",
   device_flow_outcomes_total: "Terminal outcomes of device authorization flows.",
   consent_total: "Consent decisions.",
+  link_total: "Account-link step outcomes (T23).",
   local_login_failures_total: "Failed local account logins.",
   cimd_fetch_total: "Client ID metadata document fetches by outcome.",
   cimd_fetch_duration_ms: "Client ID metadata document fetch duration in milliseconds.",

@@ -10,5 +10,6 @@
       <h1><%= heading %></h1>
       <p><%= text %></p>
       <% if (typeof link !== "undefined" && link) { %><p class="actions"><a class="button" href="<%= link.href %>"><%= link.text %></a></p><% } %>
+      <% if (_status === "error" && typeof requestReference !== "undefined" && requestReference) { %><p class="help">If you report this, include reference <code><%= requestReference %></code>.</p><% } %>
     </div>
 <%- include('partials/bottom') %>

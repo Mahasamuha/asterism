@@ -1,5 +1,6 @@
 import { importJWK, jwtVerify, decodeProtectedHeader, errors as joseErrors, type JWTPayload } from "jose";
 import { JwksCache } from "./jwks-cache.js";
+import { createLinkHelper, type LinkHelper } from "./link.js";
 
 export interface VerifierConfig {
   issuer: string;
@@ -14,6 +15,12 @@ export interface VerifierConfig {
    * (absent or empty) any token with an `act` claim is rejected, as `actor_not_allowed`. Entries
    * must be non-empty strings. */
   allowedActors?: readonly string[];
+  /** LOCAL HTTP DEVELOPMENT ONLY. Drops the `__Host-` prefix and the `Secure` attribute from the
+   * account-linking cookie so it works on `http://localhost`. Without `Secure` and the prefix,
+   * the cookie can be planted or read over plain http and sibling subdomains can overwrite it,
+   * which defeats the forwarded-URL protection of `verifier.link`. Never set it in production.
+   * Default false. */
+  insecureCookies?: boolean;
 }
 
 const MAX_IAT_SKEW_S = 60;
@@ -69,7 +76,9 @@ export type TokenValidationReason =
   | "expired"
   | "not_yet_valid"
   | "missing_claims"
-  | "actor_not_allowed";
+  | "actor_not_allowed"
+  | "invalid_link_state"
+  | "link_confirmation_failed";
 
 export class TokenValidationError extends Error {
   readonly reason: TokenValidationReason;
@@ -80,9 +89,45 @@ export class TokenValidationError extends Error {
   }
 }
 
+/** The checked content of a link-state JWT (see `Verifier.verifyLinkState`). */
+export interface LinkState {
+  /** The asterism user id the link is for. */
+  sub: string;
+  /** The state's nonce. Not tracked here: asterism enforces single use when the browser returns. */
+  jti: string;
+  expiresAt: Date;
+}
+
 export interface Verifier {
   verify(token: string): Promise<Principal>;
+  /** Verifies the `state` JWT asterism puts on a resource server's link URL (T23): signature
+   * against the issuer's JWKS, `typ` `link-state+jwt`, `iss`, `resource` = this server (and no
+   * `aud` claim), `sub`, `jti`
+   * and a future `exp`. Throws `TokenValidationError`. Does not enforce single use of `jti`. */
+  verifyLinkState(state: string): Promise<LinkState>;
+  /** Account-linking helper (T23): `start` at the link URL, `finish` when asterism sends the
+   * browser back with a code. See `LinkHelper`. */
+  link: LinkHelper;
 }
+
+/** The `typ` rule for one kind of JWT this issuer signs. */
+interface TokenType {
+  pattern: RegExp;
+  /** Whether a token with no `typ` header is rejected. */
+  required: boolean;
+  /** Shown in the rejection message. */
+  name: string;
+  /** The claim that names this server. Access tokens use the registered `aud`. Link state uses
+   * the private `resource` and must carry no `aud` at all, so a leaked state can't pass as an
+   * access token at a module whose JWT check ignores `typ`. */
+  audienceClaim: "aud" | "resource";
+}
+
+// RFC 9068 §4: an access token's typ is "at+jwt" (case-insensitive, optionally the full media
+// type). A missing typ is accepted (proxies before this release did not set it).
+const ACCESS_TOKEN: TokenType = { pattern: /^(?:application\/)?at\+jwt$/i, required: false, name: "at+jwt", audienceClaim: "aud" };
+// Link state has always carried a typ, so a missing one is rejected.
+const LINK_STATE: TokenType = { pattern: /^(?:application\/)?link-state\+jwt$/i, required: true, name: "link-state+jwt", audienceClaim: "resource" };
 
 export function createVerifier(config: VerifierConfig): Verifier {
   const allowedActors = new Set(config.allowedActors ?? []);
@@ -91,78 +136,98 @@ export function createVerifier(config: VerifierConfig): Verifier {
   }
   const jwksCache = new JwksCache(config.issuer, config.jwksUri, { maxStaleMs: config.maxStaleMs });
 
+  // The one code path for key lookup, typ check, signature, iss/exp/nbf and aud. Callers add
+  // their own claim checks on the returned payload.
+  async function verifyJwt(token: string, tokenType: TokenType): Promise<JWTPayload> {
+    let kid: string | undefined;
+    let typ: string | undefined;
+    try {
+      ({ kid, typ } = decodeProtectedHeader(token));
+    } catch {
+      throw new TokenValidationError("malformed", "Token is not a well-formed JWT");
+    }
+    if (!kid) {
+      throw new TokenValidationError("malformed", "Token header is missing kid");
+    }
+
+    let jwk: Awaited<ReturnType<JwksCache["getKey"]>>;
+    try {
+      jwk = await jwksCache.getKey(kid);
+    } catch {
+      // Only reachable on a cold cache — once keys are cached, refresh failures are served stale.
+      throw new TokenValidationError("jwks_unavailable", "Signing keys could not be fetched from the issuer");
+    }
+    if (!jwk) {
+      throw new TokenValidationError("unknown_kid", `No key found for kid "${kid}"`);
+    }
+
+    let key: Awaited<ReturnType<typeof importJWK>>;
+    try {
+      key = await importJWK(jwk, jwk.alg);
+    } catch {
+      // The issuer published a key we can't use (no alg, bad parameters).
+      // Nothing can be verified against it, so it is a signature failure.
+      throw new TokenValidationError("invalid_signature", `Signing key "${kid}" could not be imported`);
+    }
+
+    // Rejects other JWTs from the same issuer, e.g. an ID token.
+    if ((typ === undefined && tokenType.required) || (typ !== undefined && !tokenType.pattern.test(typ))) {
+      throw new TokenValidationError("invalid_token_type", `Token typ is not ${tokenType.name}`);
+    }
+
+    let payload: JWTPayload;
+    try {
+      // Deliberately not passing `audience` here — jose's own audience
+      // check accepts a payload.aud ARRAY that merely contains the
+      // expected value, which is exactly the multi-audience confusion
+      // this whole design exists to prevent (§1 requirement 2). Verify
+      // signature/iss/exp/nbf via jose, then check aud manually below.
+      ({ payload } = await jwtVerify(token, key, {
+        issuer: config.issuer,
+        // Pinned to the key's own alg, so the token's header can't pick another.
+        algorithms: [jwk.alg as string],
+      }));
+    } catch (err) {
+      if (err instanceof joseErrors.JWTExpired) {
+        throw new TokenValidationError("expired", "Token has expired");
+      }
+      if (err instanceof joseErrors.JWTClaimValidationFailed) {
+        if (err.claim === "iss") throw new TokenValidationError("invalid_issuer", "Token issuer does not match");
+        if (err.claim === "nbf") throw new TokenValidationError("not_yet_valid", "Token is not yet valid");
+        throw new TokenValidationError("missing_claims", "Token is missing a required claim");
+      }
+      throw new TokenValidationError("invalid_signature", "Token signature verification failed");
+    }
+
+    // Requirement 2 (§1): the audience must be a single string. Reject an array
+    // outright, even one that happens to contain the right value.
+    if (tokenType.audienceClaim === "resource" && payload.aud !== undefined) {
+      throw new TokenValidationError("invalid_link_state", "Link state must not carry an aud claim");
+    }
+    const audience: unknown = payload[tokenType.audienceClaim];
+    if (Array.isArray(audience)) {
+      throw new TokenValidationError("array_audience", "Token audience must be a single string, not an array");
+    }
+    if (audience !== config.audience) {
+      throw new TokenValidationError("invalid_audience", "Token audience does not match this server");
+    }
+    return payload;
+  }
+
+  async function verifyLinkState(state: string): Promise<LinkState> {
+    const payload = await verifyJwt(state, LINK_STATE);
+    if (typeof payload.sub !== "string" || payload.sub === "" || typeof payload.jti !== "string" || payload.jti === "" || typeof payload.exp !== "number") {
+      throw new TokenValidationError("invalid_link_state", "Link state is missing required claims (sub, jti, exp)");
+    }
+    return { sub: payload.sub, jti: payload.jti, expiresAt: new Date(payload.exp * 1000) };
+  }
+
   return {
+    verifyLinkState,
+    link: createLinkHelper(config, verifyLinkState),
+
     async verify(token: string): Promise<Principal> {
-      let kid: string | undefined;
-      let typ: string | undefined;
-      try {
-        ({ kid, typ } = decodeProtectedHeader(token));
-      } catch {
-        throw new TokenValidationError("malformed", "Token is not a well-formed JWT");
-      }
-      if (!kid) {
-        throw new TokenValidationError("malformed", "Token header is missing kid");
-      }
-
-      let jwk: Awaited<ReturnType<JwksCache["getKey"]>>;
-      try {
-        jwk = await jwksCache.getKey(kid);
-      } catch {
-        // Only reachable on a cold cache — once keys are cached, refresh failures are served stale.
-        throw new TokenValidationError("jwks_unavailable", "Signing keys could not be fetched from the issuer");
-      }
-      if (!jwk) {
-        throw new TokenValidationError("unknown_kid", `No key found for kid "${kid}"`);
-      }
-
-      let key: Awaited<ReturnType<typeof importJWK>>;
-      try {
-        key = await importJWK(jwk, jwk.alg);
-      } catch {
-        // The issuer published a key we can't use (no alg, bad parameters).
-        // Nothing can be verified against it, so it is a signature failure.
-        throw new TokenValidationError("invalid_signature", `Signing key "${kid}" could not be imported`);
-      }
-
-      // RFC 9068 §4: an access token's typ is "at+jwt" (case-insensitive, optionally the full
-      // media type). Rejects other JWTs from the same issuer, e.g. an ID token. A missing typ
-      // is accepted: proxies before this release did not set it.
-      if (typ !== undefined && !/^(?:application\/)?at\+jwt$/i.test(typ)) {
-        throw new TokenValidationError("invalid_token_type", "Token typ is not at+jwt");
-      }
-
-      let payload: JWTPayload;
-      try {
-        // Deliberately not passing `audience` here — jose's own audience
-        // check accepts a payload.aud ARRAY that merely contains the
-        // expected value, which is exactly the multi-audience confusion
-        // this whole design exists to prevent (§1 requirement 2). Verify
-        // signature/iss/exp/nbf via jose, then check aud manually below.
-        ({ payload } = await jwtVerify(token, key, {
-          issuer: config.issuer,
-          // Pinned to the key's own alg, so the token's header can't pick another.
-          algorithms: [jwk.alg as string],
-        }));
-      } catch (err) {
-        if (err instanceof joseErrors.JWTExpired) {
-          throw new TokenValidationError("expired", "Token has expired");
-        }
-        if (err instanceof joseErrors.JWTClaimValidationFailed) {
-          if (err.claim === "iss") throw new TokenValidationError("invalid_issuer", "Token issuer does not match");
-          if (err.claim === "nbf") throw new TokenValidationError("not_yet_valid", "Token is not yet valid");
-          throw new TokenValidationError("missing_claims", "Token is missing a required claim");
-        }
-        throw new TokenValidationError("invalid_signature", "Token signature verification failed");
-      }
-
-      // Requirement 2 (§1): aud must be a single string. Reject an array
-      // outright, even one that happens to contain the right value.
-      if (Array.isArray(payload.aud)) {
-        throw new TokenValidationError("array_audience", "Token audience must be a single string, not an array");
-      }
-      if (payload.aud !== config.audience) {
-        throw new TokenValidationError("invalid_audience", "Token audience does not match this server");
-      }
+      const payload = await verifyJwt(token, ACCESS_TOKEN);
 
       if (typeof payload.sub !== "string" || payload.sub === "" || typeof payload["client_id"] !== "string" || typeof payload.exp !== "number") {
         throw new TokenValidationError("missing_claims", "Token is missing required claims (sub, client_id, exp)");

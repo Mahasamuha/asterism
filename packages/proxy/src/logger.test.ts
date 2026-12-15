@@ -163,3 +163,24 @@ describe("redaction", () => {
     expect(line).toMatchObject({ token: "[REDACTED]", auth: "[REDACTED]", password: "[REDACTED]", keep: "visible", client: { secret: "[REDACTED]", privateJwk: "[REDACTED]" } });
   });
 });
+
+describe("request context mixin", () => {
+  it("adds requestId and flowRef inside a request context", async () => {
+    const { runWithRequestContext, setFlowRef } = await import("./request-context.js");
+    await runWithRequestContext({ requestId: "req-1" }, async () => {
+      await Promise.resolve();
+      createLogger("x").info("one");
+      expect(last()).toMatchObject({ requestId: "req-1" });
+      expect(last()).not.toHaveProperty("flowRef");
+      setFlowRef("flow-9");
+      logger.info("two");
+      expect(last()).toMatchObject({ requestId: "req-1", flowRef: "flow-9" });
+    });
+  });
+
+  it("adds nothing outside a request", () => {
+    logger.info("bare");
+    expect(last()).not.toHaveProperty("requestId");
+    expect(last()).not.toHaveProperty("flowRef");
+  });
+});

@@ -22,6 +22,9 @@ export interface ResourceServer {
   scopes: Scope[];
   // Upstream identity claims copied into this server's access tokens.
   releaseClaims: string[];
+  // Admin-approved link endpoint (never read from metadata); null means no link step.
+  linkUrl: string | null;
+  linkPolicy: "required" | "optional";
 }
 
 // The stored snapshot is a ResourceMetadata (resource-servers/metadata.ts) that
@@ -44,6 +47,8 @@ export interface RegistryRow {
   displayName: string;
   enabled: boolean;
   releaseClaims: string[];
+  linkUrl: string | null;
+  linkPolicy: "required" | "optional";
   metadata: unknown;
   scopePolicies: { scopeName: string; shortLived: boolean; freshSignIn: boolean; requireGroups: string[]; descriptionOverride: string | null }[];
 }
@@ -77,7 +82,7 @@ export function joinResourceServer(row: RegistryRow): ResourceServer | null {
       requireGroups: policy && policy.requireGroups.length > 0 ? [...policy.requireGroups] : undefined,
     });
   }
-  return { identifier: row.identifier, name: row.displayName, scopes, releaseClaims: [...row.releaseClaims] };
+  return { identifier: row.identifier, name: row.displayName, scopes, releaseClaims: [...row.releaseClaims], linkUrl: row.linkUrl, linkPolicy: row.linkPolicy };
 }
 
 // The registry lives in this process's memory and is rebuilt from the database

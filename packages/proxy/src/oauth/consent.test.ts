@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLIENT_ID, REDIRECT_URI, RESOURCE, clientRow, createPrismaMock, getPath, postEmpty, postForm, startRouterApp, type RouterApp } from "../test-helpers/oauth-harness.js";
 import { cookieClient, csrfFrom, type CookieClient } from "../test-helpers/http.js";
 import { bindBrowser, bindRouter } from "../test-helpers/fix-f-bind.js";
+import { metaRefreshUrl } from "../test-helpers/link-redirect.js";
 
 vi.mock("../db.js", async () => ({ prisma: (await import("../test-helpers/oauth-harness.js")).createPrismaMock() }));
 // The harness registry plus a second server, the target of token-exchange delegations.
@@ -23,6 +24,7 @@ vi.mock("../resource-registry.js", async () => {
   return { ...base, lookupResourceServer: (id: string) => (id === target.identifier ? target : base.lookupResourceServer(id)) };
 });
 vi.mock("../clients/cimd.js", () => ({ resolveClient: vi.fn() }));
+vi.mock("../crypto/signing-keys.js", () => ({ signLinkState: vi.fn(async (c: { jti: string }) => `signed-state.${c.jti}`) }));
 
 import { prisma } from "../db.js";
 import { resolveClient } from "../clients/cimd.js";
@@ -53,7 +55,7 @@ function flowRow(over: Record<string, unknown> = {}) {
     shownClaims,
     shownDelegations,
     handle: "h1", clientId: CLIENT_ID, resource: RESOURCE, scopes: ["read"], redirectUri: REDIRECT_URI, state: "st", codeChallenge: "c".repeat(43),
-    codeChallengeMethod: "S256", flowType: "oauth", subject: "u1", requireFreshLogin: false, expiresAt: new Date(Date.now() + 60_000), ...over,
+    codeChallengeMethod: "S256", flowType: "oauth", subject: "u1", requireFreshLogin: false, expiresAt: new Date(Date.now() + 60_000), createdAt: new Date(), approvedAt: null, linkNonce: null, flowRef: "ref1", ...over,
   };
 }
 const deviceFlow = (over: Record<string, unknown> = {}) => flowRow({ flowType: "device", redirectUri: DEVICE_FLOW_REDIRECT_URI_SENTINEL, state: "ABCD2345", ...over });
@@ -70,7 +72,7 @@ beforeEach(() => {
   m("exchangePolicy", "findMany").mockResolvedValue([]);
   m("grantDelegation", "findMany").mockResolvedValue([]);
   resolve.mockReset().mockResolvedValue(clientRow() as never);
-  m("authorizationRequest", "findUnique").mockImplementation(async () => flowRow());
+  m("authorizationRequest", "findFirst").mockImplementation(async () => flowRow());
   m("authorizationRequest", "deleteMany").mockResolvedValue({ count: 1 });
   m("grant", "findUnique").mockResolvedValue(null);
   m("grant", "upsert").mockResolvedValue({ id: "g-new" });
@@ -100,10 +102,10 @@ async function submit(fields: Record<string, string | string[]> = {}, opts: { cl
 
 describe("flow validation (P0)", () => {
   it.each([
-    ["unknown handle", () => m("authorizationRequest", "findUnique").mockResolvedValue(null)],
-    ["expired flow", () => m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ expiresAt: new Date(Date.now() - 1) }))],
-    ["a flow nobody has logged in to", () => m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ subject: null }))],
-    ["a self-login flow", () => m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ flowType: "self_login", redirectUri: SELF_LOGIN_REDIRECT_URI_SENTINEL, clientId: "urn:mcp-auth:self" }))],
+    ["unknown handle", () => m("authorizationRequest", "findFirst").mockResolvedValue(null)],
+    ["expired flow", () => m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ expiresAt: new Date(Date.now() - 1) }))],
+    ["a flow nobody has logged in to", () => m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ subject: null }))],
+    ["a self-login flow", () => m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ flowType: "self_login", redirectUri: SELF_LOGIN_REDIRECT_URI_SENTINEL, clientId: "urn:mcp-auth:self" }))],
   ])("GET rejects %s", async (_n, arrange) => {
     arrange();
     const r = await consentGet();
@@ -114,14 +116,14 @@ describe("flow validation (P0)", () => {
   it("GET with no flow, or a repeated flow, is rejected", async () => {
     expect((await getPath(app.baseUrl, "/oauth/consent")).status).toBe(400);
     expect((await getPath(app.baseUrl, "/oauth/consent?flow=a&flow=b")).status).toBe(400);
-    expect(m("authorizationRequest", "findUnique")).not.toHaveBeenCalled();
+    expect(m("authorizationRequest", "findFirst")).not.toHaveBeenCalled();
   });
 
   it("POST rejects a self-login flow before anything is consumed", async () => {
     const client = await boundClient();
     const page = await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch);
     const csrf = csrfFrom(page.text);
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ flowType: "self_login", redirectUri: SELF_LOGIN_REDIRECT_URI_SENTINEL }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ flowType: "self_login", redirectUri: SELF_LOGIN_REDIRECT_URI_SENTINEL }));
     const r = await postForm(app.baseUrl, "/oauth/consent", { flow: "h1", action: "approve", csrf_token: csrf }, client.fetch);
     expect(r.status).toBe(400);
     expect(m("authorizationRequest", "deleteMany")).not.toHaveBeenCalled();
@@ -162,7 +164,7 @@ describe("CSRF (P0)", () => {
   });
 
   it("P0 a token minted for one flow cannot approve another flow of the same user (M4)", async () => {
-    m("authorizationRequest", "findUnique").mockImplementation(async ({ where }: { where: { handle: string } }) => flowRow({ handle: where.handle }));
+    m("authorizationRequest", "findFirst").mockImplementation(async ({ where }: { where: { handle: string } }) => flowRow({ handle: where.handle }));
     const client = await boundClient("u1", "h1");
     const csrf = csrfFrom((await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch)).text);
     await bindBrowser(app.baseUrl, client, "h2", "u1");
@@ -177,7 +179,7 @@ describe("CSRF (P0)", () => {
     const csrf = csrfFrom((await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch)).text);
     // Same browser, same flow handle and same CSRF nonce cookie, but the flow's
     // subject (and the browser's session) is now u2: u1's form token must not carry over.
-    m("authorizationRequest", "findUnique").mockImplementation(async () => flowRow({ subject: "u2" }));
+    m("authorizationRequest", "findFirst").mockImplementation(async () => flowRow({ subject: "u2" }));
     m("user", "findFirst").mockResolvedValue({ id: "u2" });
     await bindBrowser(app.baseUrl, client, "h1", "u2");
     const r = await postForm(app.baseUrl, "/oauth/consent", { flow: "h1", action: "approve", csrf_token: csrf }, client.fetch);
@@ -209,7 +211,7 @@ describe("GET /oauth/consent page (P1)", () => {
   });
 
   it("warns about a loopback redirect and an unverified client", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ redirectUri: "http://127.0.0.1:5000/cb" }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ redirectUri: "http://127.0.0.1:5000/cb" }));
     const r = await consentGet();
     expect(r.text).toContain("runs on this device");
     expect(r.text).toContain("has not been verified");
@@ -226,7 +228,7 @@ describe("GET /oauth/consent page (P1)", () => {
     resolve.mockResolvedValue(null);
     expect((await consentGet()).text).toContain("could not be verified");
     resolve.mockResolvedValue(clientRow() as never);
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ resource: "https://gone.example.test" }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ resource: "https://gone.example.test" }));
     expect((await consentGet()).text).toContain("no longer registered");
   });
 });
@@ -258,7 +260,7 @@ describe("no auto-approve: an existing grant never skips consent (item 6)", () =
   });
 
   it("device flow with an existing grant renders consent with the user code and approves nothing", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(deviceFlow());
+    m("authorizationRequest", "findFirst").mockResolvedValue(deviceFlow());
     m("grant", "findUnique").mockResolvedValue(liveGrant());
     const r = await consentGet();
     expect(r.status).toBe(200);
@@ -306,14 +308,14 @@ describe("flow binding and session at consent (H2)", () => {
 
 describe("flowType decides, not redirectUri (M3)", () => {
   it("an oauth flow whose redirectUri is a sentinel is not treated as self-login or device", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ redirectUri: SELF_LOGIN_REDIRECT_URI_SENTINEL }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ redirectUri: SELF_LOGIN_REDIRECT_URI_SENTINEL }));
     // Not rejected as self-login; it then fails URL handling only because the sentinel isn't a web URL.
     const r = await submit().catch(() => null);
     expect(r === null || r.status !== 200 || !r.text.includes("Access granted.")).toBe(true);
   });
 
   it("a device-typed flow is a device flow whatever its redirectUri", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(deviceFlow({ redirectUri: "https://client.example.test/cb" }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(deviceFlow({ redirectUri: "https://client.example.test/cb" }));
     const r = await submit();
     expect(r.text).toContain("Access granted.");
   });
@@ -321,7 +323,7 @@ describe("flowType decides, not redirectUri (M3)", () => {
 
 describe("shortLived scopes (M1)", () => {
   it("are never merged into the grant, but still go into the code", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ scopes: ["read", "admin"] }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ scopes: ["read", "admin"] }));
     m("grant", "findUnique").mockResolvedValue({ id: "g-old", scopes: ["write", "admin"], revokedAt: null });
     await submit();
     const call = m("grant", "upsert").mock.calls[0]![0];
@@ -331,7 +333,7 @@ describe("shortLived scopes (M1)", () => {
   });
 
   it("a request with a shortLived scope always shows consent even if the grant lists it", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ scopes: ["admin"] }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ scopes: ["admin"] }));
     m("grant", "findUnique").mockResolvedValue({ id: "g-old", scopes: ["admin"], revokedAt: null });
     expect((await consentGet()).status).toBe(200);
     expect(m("authCode", "create")).not.toHaveBeenCalled();
@@ -349,7 +351,7 @@ describe("RFC 9207 iss on consent responses", () => {
 
 describe("consent page display", () => {
   it("renders offline_access in plain language, not as a raw scope name", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ scopes: ["read", "offline_access"] }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ scopes: ["read", "offline_access"] }));
     const r = await consentGet();
     expect(r.text).toContain("Stay connected for up to 30 days without asking again (until you revoke it at /grants)");
     expect(r.text).not.toContain(">offline_access<");
@@ -365,7 +367,7 @@ describe("consent page display", () => {
   });
 
   it("shows scheme and host for a custom-scheme redirect, not just the hostname", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ redirectUri: "myapp://anthropic.com/cb" }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ redirectUri: "myapp://anthropic.com/cb" }));
     expect((await consentGet()).text).toContain("myapp://anthropic.com");
   });
 
@@ -415,7 +417,7 @@ describe("approve (P0/P1)", () => {
   it("re-validates: a resource that has since been unregistered cannot be approved", async () => {
     const client = await boundClient();
     const page = await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch);
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ resource: "https://gone.example.test" }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ resource: "https://gone.example.test" }));
     const r = await postForm(app.baseUrl, "/oauth/consent", { flow: "h1", action: "approve", csrf_token: csrfFrom(page.text) }, client.fetch);
     expect(r.text).toContain("no longer registered");
     expect(m("authCode", "create")).not.toHaveBeenCalled();
@@ -466,7 +468,7 @@ describe("deny (P0)", () => {
 
 describe("device flow approve/deny (P0)", () => {
   beforeEach(() => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(deviceFlow());
+    m("authorizationRequest", "findFirst").mockResolvedValue(deviceFlow());
   });
 
   it("approve: approves the pending device code for the user and upserts the grant in the same transaction", async () => {
@@ -516,7 +518,7 @@ describe("device flow approve/deny (P0)", () => {
   });
 
   it("a flow with no user code in its state is rejected", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(deviceFlow({ state: null }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(deviceFlow({ state: null }));
     const r = await submit();
     expect(r.status).toBe(400);
     expect(m("deviceCode", "updateMany")).not.toHaveBeenCalled();
@@ -538,7 +540,7 @@ describe("form-action on the consent page that submits to the client's redirect_
     ["a private-use scheme", "myapp://auth/callback", "myapp:"],
     ["a private-use scheme without authority", "com.example.app:/cb", "com.example.app:"],
   ])("GET for a redirect to %s allows exactly that origin or scheme", async (_n, redirectUri, source) => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ redirectUri }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ redirectUri }));
     const r = await consentGet();
     expect(r.status).toBe(200);
     expect(csp(r)).toContain(`form-action 'self' ${source};`);
@@ -547,7 +549,7 @@ describe("form-action on the consent page that submits to the client's redirect_
   });
 
   it("GET renders the submit-once script, and the policy allows exactly that script by its hash", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ redirectUri: "https://client.example.test/cb" }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ redirectUri: "https://client.example.test/cb" }));
     const r = await consentGet();
     const scripts = [...r.text.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
     expect(scripts).toEqual([CONSENT_FORM_SCRIPT]);
@@ -557,20 +559,20 @@ describe("form-action on the consent page that submits to the client's redirect_
   });
 
   it("GET for a device flow does not widen form-action (the POST renders a page, no redirect)", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(deviceFlow());
+    m("authorizationRequest", "findFirst").mockResolvedValue(deviceFlow());
     const r = await consentGet();
     expect(r.status).toBe(200);
     expect(csp(r)).toBeNull(); // the app-wide 'self' policy applies unchanged
   });
 
   it("GET error pages do not widen form-action", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(null);
+    m("authorizationRequest", "findFirst").mockResolvedValue(null);
     const r = await consentGet();
     expect(csp(r)).toBeNull();
   });
 
   it("the POST's redirects to the client carry no CSP override (the form page's policy decides, not the 302's)", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ redirectUri: "http://127.0.0.1:5000/cb" }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ redirectUri: "http://127.0.0.1:5000/cb" }));
     const approved = await submit();
     expect(approved.status).toBe(302);
     expect(csp(approved)).toBeNull();
@@ -591,7 +593,7 @@ describe("form-action on the consent page that submits to the client's redirect_
     expect(csp(used)).toBeNull();
 
     m("authorizationRequest", "deleteMany").mockResolvedValue({ count: 1 });
-    m("authorizationRequest", "findUnique").mockResolvedValue(deviceFlow());
+    m("authorizationRequest", "findFirst").mockResolvedValue(deviceFlow());
     const device = await submit();
     expect(device.status).toBe(200);
     expect(csp(device)).toBeNull();
@@ -600,7 +602,7 @@ describe("form-action on the consent page that submits to the client's redirect_
 
 describe("fresh-sign-in scopes", () => {
   it("GET refuses a flow that was not forced fresh, on the proxy's own page, never redirecting to the client", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ scopes: ["read", "root"] }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ scopes: ["read", "root"] }));
     const r = await consentGet();
     expect(r.status).toBe(400);
     expect(r.headers.get("location")).toBeNull();
@@ -612,14 +614,14 @@ describe("fresh-sign-in scopes", () => {
   });
 
   it("GET shows the consent page when the flow was forced fresh", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ scopes: ["read", "root"], requireFreshLogin: true }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ scopes: ["read", "root"], requireFreshLogin: true }));
     const r = await consentGet();
     expect(r.status).toBe(200);
     expect(r.text).toContain("Change credentials");
   });
 
   it("GET device flow is denied with the message", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(deviceFlow({ scopes: ["root"] }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(deviceFlow({ scopes: ["root"] }));
     const r = await consentGet();
     expect(r.text).toContain("needs a fresh sign-in");
     expect(m("deviceCode", "updateMany").mock.calls[0]![0].data).toEqual({ status: "denied" });
@@ -627,11 +629,11 @@ describe("fresh-sign-in scopes", () => {
   });
 
   it("POST approve re-checks: the scope became fresh-sign-in since the GET -> error page, nothing minted", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ scopes: ["admin"] }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ scopes: ["admin"] }));
     const client = await boundClient();
     const page = await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch);
     expect(page.status).toBe(200);
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ scopes: ["admin", "root"] }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ scopes: ["admin", "root"] }));
     const r = await postForm(app.baseUrl, "/oauth/consent", { flow: "h1", action: "approve", csrf_token: csrfFrom(page.text)! }, client.fetch);
     expect(r.status).toBe(400);
     expect(r.headers.get("location")).toBeNull();
@@ -645,7 +647,7 @@ describe("group-gated scopes and released claims", () => {
   const inGroups = (groups: unknown) => m("user", "findUnique").mockResolvedValue({ lastKnownClaims: groups === null ? null : { groups } });
 
   it("GET refuses a gated scope for a user outside the group on the proxy's own page, never redirecting to the client", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ scopes: ["read", "ops"] }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ scopes: ["read", "ops"] }));
     inGroups(["staff"]);
     const r = await consentGet();
     expect(r.status).toBe(400);
@@ -657,7 +659,7 @@ describe("group-gated scopes and released claims", () => {
   });
 
   it.each([["no stored claims (local account)", null], ["a non-array groups claim", "ops"]])("GET refuses a gated scope for %s", async (_n, groups) => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ scopes: ["ops"] }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ scopes: ["ops"] }));
     inGroups(groups);
     const r = await consentGet();
     expect(r.status).toBe(400);
@@ -666,7 +668,7 @@ describe("group-gated scopes and released claims", () => {
   });
 
   it("GET device flow marks the device code denied and shows the done page with the message", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(deviceFlow({ scopes: ["ops"] }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(deviceFlow({ scopes: ["ops"] }));
     inGroups(["staff"]);
     const r = await consentGet();
     expect(r.status).toBe(200);
@@ -677,7 +679,7 @@ describe("group-gated scopes and released claims", () => {
   });
 
   it("GET shows the consent page when the user is in any required group", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ scopes: ["read", "ops"] }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ scopes: ["read", "ops"] }));
     inGroups(["x", "sre"]);
     const r = await consentGet();
     expect(r.status).toBe(200);
@@ -691,7 +693,7 @@ describe("group-gated scopes and released claims", () => {
   });
 
   it("POST approve re-checks: groups lost since the GET -> error page, no redirect, nothing minted", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ scopes: ["ops"] }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ scopes: ["ops"] }));
     inGroups(["ops"]);
     const client = await boundClient();
     const page = await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch);
@@ -706,7 +708,7 @@ describe("group-gated scopes and released claims", () => {
   });
 
   it("POST approve for a device flow re-checks too", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(deviceFlow({ scopes: ["ops"] }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(deviceFlow({ scopes: ["ops"] }));
     inGroups(["ops"]);
     const client = await boundClient();
     const page = await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch);
@@ -718,7 +720,7 @@ describe("group-gated scopes and released claims", () => {
   });
 
   it("POST approve succeeds for a user in the group", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ scopes: ["ops"] }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ scopes: ["ops"] }));
     inGroups(["ops"]);
     const r = await submit();
     expect(r.status).toBe(302);
@@ -786,7 +788,7 @@ describe("group-gated scopes and released claims", () => {
     try {
       const client = await boundClient();
       const page = await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch);
-      m("authorizationRequest", "findUnique").mockResolvedValue(flowRow({ shownClaims: [] }));
+      m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ shownClaims: [] }));
       await postForm(app.baseUrl, "/oauth/consent", { flow: "h1", action: "approve", csrf_token: csrfFrom(page.text) }, client.fetch);
       expect(m("grant", "upsert").mock.calls[0]![0].create.releasedClaims).toEqual([]);
     } finally {
@@ -887,7 +889,7 @@ describe("delegations (token exchange on the user's behalf)", () => {
   });
 
   it("the device flow records them too", async () => {
-    m("authorizationRequest", "findUnique").mockImplementation(async () => deviceFlow());
+    m("authorizationRequest", "findFirst").mockImplementation(async () => deviceFlow());
     withPolicy(policy(["read"]));
     const r = await submit();
     expect(r.text).toContain("Access granted.");
@@ -980,5 +982,189 @@ describe("delegations (token exchange on the user's behalf)", () => {
     await submit({ action: "deny" });
     expect(upserts()).toEqual([]);
     expect(m("grant", "upsert")).not.toHaveBeenCalled();
+  });
+});
+
+// T23: the link hook. A server with a linkUrl gets the user redirected there
+// after Approve; the code/grant wait for the link step (link.ts).
+describe("link hook", () => {
+  const LINK_URL = "https://backend.example.test/link?tenant=a";
+  const csp = (r: { headers: Headers }) => r.headers.get("content-security-policy");
+  const server = async () => (await import("../resource-registry.js")).lookupResourceServer(RESOURCE) as unknown as { linkUrl: string | null; linkPolicy: string };
+  beforeEach(async () => {
+    const s = await server();
+    s.linkUrl = LINK_URL;
+    s.linkPolicy = "required";
+  });
+  afterEach(async () => {
+    const s = await server();
+    s.linkUrl = null;
+  });
+
+  it("without a linkUrl, approve behaves as before: code issued, no state", async () => {
+    (await server()).linkUrl = null;
+    const r = await submit();
+    expect(r.status).toBe(302);
+    expect(new URL(r.headers.get("location")!).searchParams.get("code")).toBeTruthy();
+    expect(m("authCode", "create")).toHaveBeenCalledTimes(1);
+  });
+
+  it("with a linkUrl, approve answers 200 with a no-store redirect page to it with a state, issues no code and writes no grant", async () => {
+    const r = await submit();
+    expect(r.status).toBe(200);
+    expect(r.headers.get("location")).toBeNull();
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    const loc = new URL(metaRefreshUrl(r.text));
+    expect(loc.origin + loc.pathname).toBe("https://backend.example.test/link");
+    expect(loc.searchParams.get("tenant")).toBe("a");
+    expect(loc.searchParams.get("state")).toMatch(/^signed-state\./);
+    expect(loc.searchParams.get("code")).toBeNull();
+    expect(m("authCode", "create")).not.toHaveBeenCalled();
+    expect(m("grant", "upsert")).not.toHaveBeenCalled();
+    expect(m("authorizationRequest", "deleteMany")).not.toHaveBeenCalled();
+    expect(m("authorizationRequest", "updateMany").mock.calls.at(-1)![0].data).toMatchObject({ approvedAt: expect.any(Date), linkNonce: expect.any(String) });
+  });
+
+  it("a device flow's approve passes the device_code expiry as the cap", async () => {
+    const expiresAt = new Date(Date.now() + 120_000);
+    m("authorizationRequest", "findFirst").mockResolvedValue(deviceFlow());
+    m("deviceCode", "findFirst").mockResolvedValue({ expiresAt });
+    const r = await submit();
+    expect(r.status).toBe(200);
+    expect(metaRefreshUrl(r.text)).toContain("https://backend.example.test/link");
+    expect(m("authorizationRequest", "updateMany").mock.calls.at(-1)![0].data.expiresAt).toEqual(expiresAt);
+    expect(m("deviceCode", "updateMany")).not.toHaveBeenCalled();
+  });
+
+  it("a second consent POST after approval is refused and starts nothing", async () => {
+    const client = await boundClient();
+    const page = await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch);
+    const csrf = csrfFrom(page.text);
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ approvedAt: new Date(), linkNonce: "n1" }));
+    m("authorizationRequest", "updateMany").mockClear();
+    const r = await postForm(app.baseUrl, "/oauth/consent", { flow: "h1", action: "approve", csrf_token: csrf }, client.fetch);
+    expect(r.status).toBe(400);
+    expect(r.text).toContain("already been used");
+    expect(m("authorizationRequest", "updateMany")).not.toHaveBeenCalled();
+    expect(m("authCode", "create")).not.toHaveBeenCalled();
+    expect(m("grant", "upsert")).not.toHaveBeenCalled();
+  });
+
+  it("the consent GET after approval does not render the form", async () => {
+    m("authorizationRequest", "findFirst").mockResolvedValue(flowRow({ approvedAt: new Date() }));
+    const r = await consentGet();
+    expect(r.status).toBe(400);
+    expect(r.text).toContain("already been used");
+    expect(r.text).not.toContain("consent-form");
+  });
+
+  it("the consent page's form-action names only the redirect_uri origin, never the linkUrl origin", async () => {
+    const r = await consentGet();
+    expect(csp(r)).toContain("form-action 'self' https://client.example.test;");
+    expect(csp(r)).not.toContain("backend.example.test");
+  });
+
+  it("the device consent page's form-action is not widened, even with a linkUrl", async () => {
+    m("authorizationRequest", "findFirst").mockResolvedValue(deviceFlow());
+    const r = await consentGet();
+    expect(csp(r)).toBeNull();
+  });
+
+  it("a linkUrl changed after the page was rendered does not matter: approve still answers 200", async () => {
+    const client = await boundClient();
+    const page = await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch);
+    (await server()).linkUrl = "https://other-backend.example.test/link";
+    const r = await postForm(app.baseUrl, "/oauth/consent", { flow: "h1", action: "approve", csrf_token: csrfFrom(page.text) }, client.fetch);
+    expect(r.status).toBe(200);
+    expect(metaRefreshUrl(r.text)).toContain("https://other-backend.example.test/link");
+  });
+
+  it("approve still re-validates before linking (client denylisted)", async () => {
+    const client = await boundClient();
+    const page = await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch);
+    resolve.mockResolvedValue(null as never);
+    const r = await postForm(app.baseUrl, "/oauth/consent", { flow: "h1", action: "approve", csrf_token: csrfFrom(page.text) }, client.fetch);
+    expect(r.status).toBe(400);
+    expect(m("authorizationRequest", "updateMany")).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ linkNonce: expect.anything() }) }));
+  });
+
+  /** Runs completeApprovedFlow (the link step's "done" hook) on `row`, with nothing from the browser. */
+  async function runComplete(row: Record<string, unknown>) {
+    const { completeApprovedFlow } = await import("./consent.js");
+    const { Router } = await import("express");
+    const router = Router();
+    router.get("/__complete", async (_req, res) => completeApprovedFlow(res, row as never));
+    const inner = await startRouterApp(router, bindRouter);
+    try {
+      return await getPath(inner.baseUrl, "/__complete");
+    } finally {
+      await inner.close();
+    }
+  }
+
+  it("completeApprovedFlow issues the code and upserts the grant pinned to what the page showed", async () => {
+    shownClaims = ["email"];
+    const r = await runComplete(flowRow({ shownClaims: ["email"], approvedAt: new Date() }));
+    expect(r.status).toBe(302);
+    expect(new URL(r.headers.get("location")!).searchParams.get("code")).toBeTruthy();
+    expect(m("grant", "upsert")).toHaveBeenCalledTimes(1);
+  });
+
+  describe("completeApprovedFlow re-validates after the link step", () => {
+    const approved = (over: Record<string, unknown> = {}) => flowRow({ approvedAt: new Date(), ...over });
+    const nothingMinted = () => {
+      expect(m("authCode", "create")).not.toHaveBeenCalled();
+      expect(m("grant", "upsert")).not.toHaveBeenCalled();
+    };
+
+    it("refuses a client denylisted meanwhile", async () => {
+      resolve.mockResolvedValue(null as never);
+      const r = await runComplete(approved());
+      expect(r.status).toBe(400);
+      expect(r.text).toContain("could not be verified");
+      nothingMinted();
+    });
+
+    it("refuses a server removed meanwhile", async () => {
+      const r = await runComplete(approved({ resource: "https://gone.example.test" }));
+      expect(r.status).toBe(400);
+      expect(r.text).toContain("no longer registered");
+      nothingMinted();
+    });
+
+    it("refuses a scope whose group the user has since lost", async () => {
+      m("user", "findUnique").mockResolvedValue({ lastKnownClaims: { groups: [] } });
+      const r = await runComplete(approved({ scopes: ["ops"] }));
+      expect(r.status).toBe(400);
+      expect(r.text).toContain("not permitted to grant ops");
+      nothingMinted();
+    });
+
+    it("refuses a scope that now needs a fresh sign-in the flow never had", async () => {
+      const r = await runComplete(approved({ scopes: ["root"], requireFreshLogin: false }));
+      expect(r.status).toBe(400);
+      expect(r.text).toContain("needs a fresh sign-in");
+      nothingMinted();
+    });
+  });
+
+  it("a device flow whose device_code is gone cannot start a link: error, nothing updated", async () => {
+    m("authorizationRequest", "findFirst").mockResolvedValue(deviceFlow());
+    m("deviceCode", "findFirst").mockResolvedValue(null);
+    const r = await submit();
+    expect(r.status).toBe(400);
+    expect(r.text).toContain("already been used or has expired");
+    expect(m("authorizationRequest", "updateMany")).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ linkNonce: expect.anything() }) }));
+  });
+
+  it("approving to the link step re-issues the flow-binding cookie to last as long as the request's new expiry", async () => {
+    const client = await boundClient();
+    const page = await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch);
+    const r = await postForm(app.baseUrl, "/oauth/consent", { flow: "h1", action: "approve", csrf_token: csrfFrom(page.text) }, client.fetch);
+    expect(r.status).toBe(200);
+    const maxAge = Number(/flow_binding=[^;]*;[^]*?Max-Age=(\d+)/i.exec(r.headers.get("set-cookie") ?? "")?.[1]);
+    // Re-set at approval time, so the clock restarts: it must outlive the request's new expiry (10 minutes out).
+    const newExpiry = (m("authorizationRequest", "updateMany").mock.calls.at(-1)![0].data.expiresAt as Date).getTime();
+    expect(maxAge * 1000).toBeGreaterThanOrEqual(newExpiry - Date.now() - 2_000);
   });
 });

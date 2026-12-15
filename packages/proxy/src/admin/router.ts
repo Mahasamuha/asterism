@@ -31,6 +31,7 @@ import {
   refreshMetadata,
   removeResourceServer,
   ResourceServerError,
+  setLinkConfig,
   setScopePolicy,
   updateResourceServer,
   type ResourceServerStatus,
@@ -59,6 +60,7 @@ const NOTICES: Record<string, string> = {
   approved: "Server approved.",
   saved: "Changes saved.",
   policy: "Scope policy saved.",
+  link: "Link settings saved.",
   refreshed: "Metadata refreshed.",
   accepted: "Pending changes accepted.",
   removed: "Server removed.",
@@ -271,7 +273,7 @@ adminRouter.post("/admin/resource-servers/preview", async (req, res) => {
     render(res, "new", { identifier, internal, preview: null, error: `Cannot fetch metadata: ${result.error}` }, 400);
     return;
   }
-  render(res, "new", { identifier, internal, preview: result.metadata });
+  render(res, "new", { identifier, internal, preview: result.metadata, fingerprint: result.fingerprint, linkWarning: result.linkWarning });
 });
 
 adminRouter.post("/admin/resource-servers/approve", async (req, res) => {
@@ -282,8 +284,9 @@ adminRouter.post("/admin/resource-servers/approve", async (req, res) => {
   const internal = checked(body, "internal");
   const displayName = field(body, "display_name");
   const releaseClaims = parseList(stringField(body, "release_claims"));
+  const fingerprint = field(body, "fingerprint");
   try {
-    const status = await approveResourceServer({ identifier, displayName: displayName === "" ? undefined : displayName, internal, releaseClaims }, admin.actor);
+    const status = await approveResourceServer({ identifier, displayName: displayName === "" ? undefined : displayName, internal, releaseClaims, fingerprint }, admin.actor);
     res.redirect(`/admin/resource-servers/${encodeURIComponent(status.id)}?notice=approved`);
   } catch (err) {
     if (!(err instanceof ResourceServerError)) throw err;
@@ -312,6 +315,12 @@ function withAge(status: ResourceServerStatus, now = Date.now()) {
     stale: expired,
     staleFor: expired ? formatAge(Math.round((now - status.metadataExpiresAt!.getTime()) / 1000)).replace(/ ago$/, "") : "",
   };
+}
+
+/** The link form's fields, refilled with what the admin submitted after a refusal. */
+interface LinkForm {
+  linkUrl: string;
+  linkPolicy: string;
 }
 
 interface PolicyForm {
@@ -344,7 +353,7 @@ interface PolicyEdit {
 async function renderServer(
   res: Response,
   status: ResourceServerStatus,
-  extra: { error?: string | null; notice?: string | null; policyForm?: PolicyForm; policyEdit?: PolicyEdit },
+  extra: { error?: string | null; notice?: string | null; policyForm?: PolicyForm; policyEdit?: PolicyEdit; linkForm?: LinkForm },
   code = 200
 ): Promise<void> {
   const [policies, servers] = await Promise.all([policiesForActor(status.identifier), listResourceServers()]);
@@ -354,7 +363,8 @@ async function renderServer(
     .filter((srv) => srv.identifier !== status.identifier)
     .map((srv) => ({ identifier: srv.identifier, displayName: srv.displayName, delegable: srv.scopes.filter(isDelegableScope).map((sc) => sc.name) }));
   const exchangePolicies = policies.map((p) => ({ ...p, targetName: names.get(p.targetResource) ?? null }));
-  render(res, "server", { s: withAge(status), exchangePolicies, targets, policyForm: EMPTY_POLICY_FORM, policyEdit: null, ...extra }, code);
+  const linkForm: LinkForm = { linkUrl: status.linkUrl ?? "", linkPolicy: status.linkPolicy };
+  render(res, "server", { s: withAge(status), exchangePolicies, targets, policyForm: EMPTY_POLICY_FORM, policyEdit: null, linkForm, ...extra }, code);
 }
 
 adminRouter.get("/admin/resource-servers/:id", async (req, res) => {
@@ -369,7 +379,8 @@ async function serverWrite(
   req: Request,
   res: Response,
   notice: string,
-  run: (status: ResourceServerStatus, body: Record<string, unknown>, admin: Admin) => Promise<void>
+  run: (status: ResourceServerStatus, body: Record<string, unknown>, admin: Admin) => Promise<void>,
+  refill?: (body: Record<string, unknown>) => { linkForm: LinkForm }
 ): Promise<void> {
   const id = idParam(req);
   const back = `/admin/resource-servers/${id ?? ""}`;
@@ -381,7 +392,7 @@ async function serverWrite(
     await run(status, bodyOf(req), admin);
   } catch (err) {
     if (!(err instanceof ResourceServerError)) throw err;
-    await renderServer(res, status, { error: err.message }, 400);
+    await renderServer(res, status, { error: err.message, ...refill?.(bodyOf(req)) }, 400);
     return;
   }
   res.redirect(`${back}?notice=${notice}`);
@@ -395,6 +406,15 @@ adminRouter.post("/admin/resource-servers/:id/update", (req, res) =>
       admin.actor
     );
   })
+);
+
+adminRouter.post("/admin/resource-servers/:id/link", (req, res) =>
+  serverWrite(req, res, "link", async (status, body, admin) => {
+    const policy = stringField(body, "link_policy");
+    if (policy !== "required" && policy !== "optional") throw new ResourceServerError("Choose a link policy: required or optional");
+    const url = field(body, "link_url");
+    await setLinkConfig(status.identifier, { linkUrl: url === "" ? null : url, linkPolicy: policy }, admin.actor);
+  }, (body) => ({ linkForm: { linkUrl: stringField(body, "link_url") ?? "", linkPolicy: stringField(body, "link_policy") ?? "optional" } }))
 );
 
 adminRouter.post("/admin/resource-servers/:id/policy", (req, res) =>

@@ -2,7 +2,7 @@
 // Operator CLI for approving MCP servers and setting policy on them.
 //
 //   pnpm --filter @mcp-auth/proxy resource-server list
-//   pnpm --filter @mcp-auth/proxy resource-server approve <identifier> [--name X] [--internal] [--release-claims a,b]
+//   pnpm --filter @mcp-auth/proxy resource-server approve <identifier> [--name X] [--internal] [--release-claims a,b] [--yes]
 //   (see USAGE in resource-server-args.ts for the rest)
 //
 // In the production container (no tsx, no src/), use the asterism-cli wrapper:
@@ -17,7 +17,6 @@
 import { prisma } from "../db.js";
 import {
   acceptPendingMetadata,
-  approveResourceServer,
   getResourceServer,
   listResourceServers,
   refreshMetadata,
@@ -27,6 +26,7 @@ import {
   type ResourceServerStatus,
 } from "../resource-servers/service.js";
 import type { PendingChange } from "../resource-servers/metadata-changes.js";
+import { runApprove } from "./resource-server-approve.js";
 import { parseResourceServerArgs, USAGE, UsageError } from "./resource-server-args.js";
 
 const ACTOR = "cli";
@@ -52,6 +52,8 @@ function describeChange(c: PendingChange): string {
       return `scope ${c.scope} is no longer ${FLAG_NAMES[c.flag]}`;
     case "description-changed":
       return `scope ${c.scope} has a new description: ${JSON.stringify(c.from)} -> ${JSON.stringify(c.to)}`;
+    case "link-url-changed":
+      return `link URL ${JSON.stringify(c.from)} -> ${JSON.stringify(c.to)} (accepting stores it as the address users are sent to after consent)`;
   }
 }
 
@@ -59,6 +61,8 @@ function printStatus(s: ResourceServerStatus): void {
   console.log(`${s.identifier}  (${s.displayName})  ${s.enabled ? "enabled" : "DISABLED"}${s.internal ? "  internal" : ""}`);
   console.log(`  approved:       ${iso(s.approvedAt)} by ${s.approvedBy}`);
   console.log(`  release claims: ${s.releaseClaims.length > 0 ? s.releaseClaims.join(", ") : "(none)"}`);
+  console.log(`  link:           ${s.linkUrl ?? "(none)"}  policy ${s.linkPolicy}${s.publishedLinkUrl !== s.linkUrl ? `  (server publishes: ${s.publishedLinkUrl ?? "none"})` : ""}`);
+  if (s.linkWarning) console.log(`  WARNING: ${s.linkWarning}`);
   console.log(`  metadata:       ${s.hasSnapshot ? `fetched ${age(s.snapshotAgeSeconds)}, expires ${iso(s.metadataExpiresAt)}` : "no snapshot (not registered)"}`);
   if (s.lastFetchError) console.log(`  LAST FETCH FAILED (${iso(s.lastFetchAttemptAt)}): ${s.lastFetchError}`);
   console.log(`  scopes (${s.scopes.length}):`);
@@ -75,6 +79,7 @@ function printStatus(s: ResourceServerStatus): void {
   if (s.pending) {
     console.log(`  PENDING CHANGES since ${iso(s.pending.since)} (the approved version above stays in force until accepted):`);
     for (const c of s.pending.changes) console.log(`    ${describeChange(c)}`);
+    if (s.pending.linkWarning) console.log(`  WARNING (pending link URL): ${s.pending.linkWarning}`);
     console.log(`  Review them, then: resource-server accept ${s.identifier} ${s.pending.fingerprint}`);
   }
   for (const p of s.undeclaredPolicies) {
@@ -110,15 +115,8 @@ async function main(): Promise<number> {
     case "show":
       printStatus(await getResourceServer(cmd.identifier));
       return 0;
-    case "approve": {
-      const s = await approveResourceServer(
-        { identifier: cmd.identifier, displayName: cmd.name, internal: cmd.internal, releaseClaims: cmd.releaseClaims },
-        ACTOR
-      );
-      console.log(`Approved ${s.identifier}`);
-      printStatus(s);
-      return 0;
-    }
+    case "approve":
+      return runApprove(cmd, printStatus);
     case "set": {
       const s = await updateResourceServer(
         cmd.identifier,

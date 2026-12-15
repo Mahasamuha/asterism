@@ -67,23 +67,24 @@ export function formActionSource(url: string): string | null {
   return null;
 }
 
-/** The app-wide policy with `form-action` widened by exactly `targetUrl`'s
- * origin (or private-use scheme). For the response that renders a page whose
- * form submission will be redirected to that target.
+/** The app-wide policy with `form-action` widened by exactly the origin (or
+ * private-use scheme) of each target URL, deduplicated. Targets that cannot be
+ * expressed as a plain source are skipped. For the response that renders a page
+ * whose form submission will be redirected to those targets.
  *
  * Chromium and Safari check `form-action` for a form submission, including
  * every redirect in its chain, against the CSP of the document that contains
  * the form. The CSP on the POST's 302 plays no part, so the widening must be
  * on the page that renders the form. */
-export function contentSecurityPolicyAllowingFormTarget(targetUrl: string): string {
-  const source = formActionSource(targetUrl);
-  return source === null ? CONTENT_SECURITY_POLICY : `${POLICY_PREFIX} 'self' ${source}; ${POLICY_SUFFIX}`;
+export function contentSecurityPolicyAllowingFormTarget(...targetUrls: string[]): string {
+  const sources = [...new Set(targetUrls.map(formActionSource).filter((s): s is string => s !== null))];
+  return sources.length === 0 ? CONTENT_SECURITY_POLICY : `${POLICY_PREFIX} 'self' ${sources.join(" ")}; ${POLICY_SUFFIX}`;
 }
 
 /** Call when rendering a page whose form POST will answer with a redirect to
- * another origin (`targetUrl`), so the browser lets the submission follow it
+ * other origins (`targetUrls`), so the browser lets the submission follow it
  * (see contentSecurityPolicyAllowingFormTarget). Affects only this response.
  * Setting it on the POST's own redirect response has no effect. */
-export function allowFormSubmissionTo(res: Response, targetUrl: string): void {
-  res.set("Content-Security-Policy", contentSecurityPolicyAllowingFormTarget(targetUrl));
+export function allowFormSubmissionTo(res: Response, ...targetUrls: string[]): void {
+  res.set("Content-Security-Policy", contentSecurityPolicyAllowingFormTarget(...targetUrls));
 }

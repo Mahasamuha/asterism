@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "../crypto/hash.js";
 import { Router, Request, Response } from "express";
 import { prisma } from "../db.js";
 import { config } from "../config.js";
@@ -266,7 +266,7 @@ grantsRouter.post("/oauth/revoke", limitOauthEndpoint, async (req: Request, res:
   // hash and one indexed lookup are all they can make the server do. A client
   // that can't be resolved is refused too (400 invalid_client, as at the token
   // endpoint) rather than skipped, since we can't tell it needs no assertion.
-  const tokenHash = createHash("sha256").update(token).digest("hex");
+  const tokenHash = sha256Hex(token);
   const entry = await prisma.refreshToken.findUnique({ where: { tokenHash } });
   if (entry && entry.clientId === client_id) {
     // Throws invalid_client for an unresolvable client, deliberately not

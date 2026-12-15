@@ -1,5 +1,6 @@
 import pino from "pino";
 import { config } from "./config.js";
+import { currentRequestContext } from "./request-context.js";
 
 type Loose = { name?: unknown; message?: unknown; code?: unknown; status?: unknown; statusCode?: unknown; error?: unknown; error_description?: unknown; expose?: unknown; stack?: unknown };
 
@@ -40,6 +41,13 @@ export function serializeError(err: unknown): Record<string, unknown> {
 
 export const logger = pino({
   level: config.logLevel,
+  // Every line, from any module's logger, carries the request id (and flow reference once
+  // known) of the request it was logged under; lines outside a request carry neither.
+  mixin() {
+    const ctx = currentRequestContext();
+    if (!ctx) return {};
+    return { requestId: ctx.requestId, ...(ctx.flowRef !== undefined ? { flowRef: ctx.flowRef } : {}) };
+  },
   // Children inherit this. pino also routes an Error given as the first argument
   // through the serializer for its error key (`err`).
   serializers: { err: serializeError },

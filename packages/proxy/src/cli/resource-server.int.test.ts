@@ -40,6 +40,18 @@ describe("resource-server CLI", () => {
     expect(show.stdout).toContain('WARNING: policy for scope "ghost"');
   });
 
+  it("show warns about a link URL on another origin than the identifier, and not about one on the same origin", async () => {
+    await seedResourceServer({ identifier: ID, scopes: [{ name: "read" }] });
+    await prisma.resourceServer.update({ where: { identifier: ID }, data: { linkUrl: "https://mcp.example.test/link" } });
+    const same = await runCli("resource-server", ["show", ID]);
+    expect(same.stdout).toContain("link:           https://mcp.example.test/link");
+    expect(same.stdout).not.toContain("WARNING: The link URL");
+
+    await prisma.resourceServer.update({ where: { identifier: ID }, data: { linkUrl: "https://accounts.other.example/link" } });
+    const other = await runCli("resource-server", ["show", ID]);
+    expect(other.stdout).toMatch(/WARNING: The link URL is on https:\/\/accounts\.other\.example, not on this server's own origin \(https:\/\/mcp\.example\.test\)/);
+  });
+
   it("list marks a server with pending changes; show lists them with the fingerprint; accept applies them", async () => {
     await seedResourceServer({ identifier: ID, scopes: [{ name: "read" }], pendingScopes: [{ name: "read" }, { name: "root", freshSignIn: true }] });
     expect((await runCli("resource-server", ["list"])).stdout).toContain("CHANGES PENDING");

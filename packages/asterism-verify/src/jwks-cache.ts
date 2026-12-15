@@ -54,7 +54,7 @@ function discoveryUrl(issuer: string): string {
 }
 
 /** https only; http is tolerated for loopback hosts so local development works. */
-function assertSecureUrl(raw: string, what: string): void {
+export function assertSecureUrl(raw: string, what: string): void {
   let url: URL;
   try {
     url = new URL(raw);

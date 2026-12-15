@@ -17,6 +17,7 @@ vi.mock("../resource-servers/service.js", async (importOriginal) => {
     previewResourceServer: vi.fn(),
     refreshMetadata: vi.fn(),
     removeResourceServer: vi.fn(),
+    setLinkConfig: vi.fn(),
     setScopePolicy: vi.fn(),
     updateResourceServer: vi.fn(),
   };
@@ -55,6 +56,7 @@ import * as denylist from "../clients/denylist.js";
 import * as statics from "../clients/static-clients.js";
 import { resetRateLimiters } from "../rate-limit.js";
 import { adminRouter } from "./router.js";
+import { Router } from "express";
 
 const db = prisma as unknown as ReturnType<typeof createPrismaMock>;
 const m = (model: string, method: string) => db[model]![method]!;
@@ -74,7 +76,15 @@ function staticClient(over: Partial<statics.StaticClient> = {}): statics.StaticC
 
 let app: RouterApp;
 beforeAll(async () => {
-  app = await startRouterApp(adminRouter);
+  // The real app sets res.locals.requestReference per request (request-context.ts); here a header opts in, so only the test that wants it sees it.
+  const withReference = Router();
+  withReference.use((req, res, next) => {
+    const ref = req.get("x-test-request-reference");
+    if (ref) res.locals.requestReference = ref;
+    next();
+  });
+  withReference.use(adminRouter);
+  app = await startRouterApp(withReference);
 });
 afterAll(() => app.close());
 
@@ -102,6 +112,10 @@ function status(over: Record<string, unknown> = {}): svc.ResourceServerStatus {
       { name: "admin", description: "Administer", declaredDescription: "Administer", descriptionOverride: null, stepUp: true, declaredShortLived: true, policyShortLived: false, shortLived: true, declaredFreshSignIn: false, policyFreshSignIn: false, freshSignIn: false, requireGroups: ["ops"] },
     ],
     undeclaredPolicies: [],
+    linkUrl: null,
+    linkPolicy: "optional",
+    publishedLinkUrl: null,
+    linkWarning: null,
     pending: null,
     ...over,
   } as svc.ResourceServerStatus;
@@ -167,6 +181,15 @@ describe("access", () => {
     const r = await post("/admin/clients/add", { value: "evil.example.com" });
     expect(r.res.status).toBe(403);
     expect(d.addDenial).not.toHaveBeenCalled();
+  });
+
+  it("admin error pages show the request reference", async () => {
+    m("localUser", "findUnique").mockResolvedValue({ id: "lu1", isAdmin: false, isActive: true, user: { deactivatedAt: null } });
+    const res = await fetch(`${app.baseUrl}/admin`, { headers: { "x-test-request-reference": "REF-1234" } });
+    expect(res.status).toBe(403);
+    expect(await res.text()).toContain("<code>REF-1234</code>");
+    const without = await fetch(`${app.baseUrl}/admin`);
+    expect(await without.text()).not.toContain("include reference");
   });
 
   it("P0 an OIDC user is an admin when their groups include one of ADMIN_GROUPS", async () => {
@@ -487,6 +510,8 @@ describe("resource server changes", () => {
     s.previewResourceServer.mockResolvedValue({
       ok: true,
       metadata: { resource: "https://mcp.example.test/mcp", resourceName: "Example MCP", scopes: [{ name: "relay", description: "Use shares", stepUp: false, shortLived: false, freshSignIn: false }], scopesSupported: ["relay"], hasScopeDescriptions: true },
+      fingerprint: "feedfacefeedface",
+      linkWarning: null,
     });
     const r = await post("/admin/resource-servers/preview", { identifier: " https://mcp.example.test/mcp ", internal: "on" }, "/admin/resource-servers/new");
     expect(r.res.status).toBe(200);
@@ -494,7 +519,23 @@ describe("resource server changes", () => {
     expect(r.text).toContain("Example MCP");
     expect(r.text).toContain("Use shares");
     expect(r.text).toContain('action="/admin/resource-servers/approve"');
+    expect(r.text).toContain('name="fingerprint" value="feedfacefeedface"');
+    expect(r.text).toContain("Link URL published by the server: none");
+    expect(r.text).not.toContain("Warning:");
     expect(s.approveResourceServer).not.toHaveBeenCalled();
+  });
+
+  it("preview shows the published link URL, the approval copy and the origin warning", async () => {
+    s.previewResourceServer.mockResolvedValue({
+      ok: true,
+      metadata: { resource: "https://mcp.example.test/mcp", resourceName: "Example MCP", scopes: [{ name: "relay", description: "Use shares", stepUp: false, shortLived: false, freshSignIn: false }], scopesSupported: ["relay"], hasScopeDescriptions: true, linkUrl: "https://accounts.other.example/link" },
+      fingerprint: "feedfacefeedface",
+      linkWarning: "The link URL is on https://accounts.other.example <b>x</b>",
+    });
+    const r = await post("/admin/resource-servers/preview", { identifier: "https://mcp.example.test/mcp" }, "/admin/resource-servers/new");
+    expect(r.text).toContain("<code>https://accounts.other.example/link</code>");
+    expect(r.text).toContain("Approving this server stores it as the address users are sent to after consent");
+    expect(r.text).toContain("<strong>Warning:</strong> The link URL is on https://accounts.other.example &lt;b&gt;x&lt;/b&gt;");
   });
 
   it("a failed preview shows the error, escaped", async () => {
@@ -507,19 +548,19 @@ describe("resource server changes", () => {
 
   it("approve calls the service as user:<id> and goes to the new server", async () => {
     s.approveResourceServer.mockResolvedValue(status({ id: "new1" }));
-    const r = await post("/admin/resource-servers/approve", { identifier: "https://mcp.example.test/mcp", display_name: "Mine", release_claims: "groups, email", internal: "on" }, "/admin/resource-servers/new");
+    const r = await post("/admin/resource-servers/approve", { identifier: "https://mcp.example.test/mcp", display_name: "Mine", release_claims: "groups, email", internal: "on", fingerprint: "feedfacefeedface" }, "/admin/resource-servers/new");
     expect(r.res.status).toBe(302);
     expect(r.res.headers.get("location")).toBe("/admin/resource-servers/new1?notice=approved");
     expect(s.approveResourceServer).toHaveBeenCalledWith(
-      { identifier: "https://mcp.example.test/mcp", displayName: "Mine", internal: true, releaseClaims: ["groups", "email"] },
+      { identifier: "https://mcp.example.test/mcp", displayName: "Mine", internal: true, releaseClaims: ["groups", "email"], fingerprint: "feedfacefeedface" },
       "user:u1"
     );
   });
 
   it("approve with no display name leaves it to the service, and not internal by default", async () => {
     s.approveResourceServer.mockResolvedValue(status());
-    await post("/admin/resource-servers/approve", { identifier: "https://mcp.example.test/mcp", display_name: "", release_claims: "" }, "/admin/resource-servers/new");
-    expect(s.approveResourceServer).toHaveBeenCalledWith({ identifier: "https://mcp.example.test/mcp", displayName: undefined, internal: false, releaseClaims: [] }, "user:u1");
+    await post("/admin/resource-servers/approve", { identifier: "https://mcp.example.test/mcp", display_name: "", release_claims: "", fingerprint: "ab" }, "/admin/resource-servers/new");
+    expect(s.approveResourceServer).toHaveBeenCalledWith({ identifier: "https://mcp.example.test/mcp", displayName: undefined, internal: false, releaseClaims: [], fingerprint: "ab" }, "user:u1");
   });
 
   it("a service refusal is shown as an escaped message and keeps the form", async () => {
@@ -603,6 +644,84 @@ describe("resource server changes", () => {
     const r = await post("/admin/resource-servers/rs1/policy", { scope: "nope" }, "/admin/resource-servers/rs1");
     expect(r.res.status).toBe(400);
     expect(s.setScopePolicy).not.toHaveBeenCalled();
+  });
+
+  describe("account linking", () => {
+    const LINK = "https://mcp.example.test/link";
+    const page = "/admin/resource-servers/rs1";
+
+    it("the page shows the stored URL and policy, what the server publishes, and the form", async () => {
+      s.findResourceServerById.mockResolvedValue(status({ linkUrl: LINK, linkPolicy: "required", publishedLinkUrl: "https://mcp.example.test/other" }));
+      const { text } = await open(page);
+      expect(text).toContain("Account linking");
+      expect(text).toContain(`action="/admin/resource-servers/rs1/link"`);
+      expect(text).toContain(`value="${LINK}"`);
+      expect(text).toMatch(/<option value="required" selected>/);
+      expect(text).toContain("https://mcp.example.test/other");
+      expect(text).not.toContain("Warning:");
+    });
+
+    it("shows the origin warning for a stored link URL on another origin, escaped", async () => {
+      s.findResourceServerById.mockResolvedValue(status({ linkUrl: LINK, linkWarning: "on another origin <i>x</i>" }));
+      const { text } = await open(page);
+      expect(text).toContain("<strong>Warning:</strong> on another origin &lt;i&gt;x&lt;/i&gt;");
+    });
+
+    it("a pending link_url change shows its origin warning", async () => {
+      s.findResourceServerById.mockResolvedValue(
+        status({ pending: { since: new Date(), fingerprint: "0123456789abcdef", changes: [{ kind: "link-url-changed", from: null, to: LINK }], linkWarning: "pending origin differs" } }),
+      );
+      expect((await open(page)).text).toContain("<strong>Warning:</strong> pending origin differs");
+    });
+
+    it("shows none when there is no URL", async () => {
+      expect((await open(page)).text).toMatch(/Current: none, policy <strong>optional<\/strong>/);
+    });
+
+    it("a pending link_url change is shown in the approval card", async () => {
+      s.findResourceServerById.mockResolvedValue(
+        status({ pending: { since: new Date(), fingerprint: "0123456789abcdef", changes: [{ kind: "link-url-changed", from: null, to: LINK }], linkWarning: null } }),
+      );
+      const { text } = await open(page);
+      expect(text).toContain("Link URL (where users are sent after consent");
+      expect(text).toContain("added");
+      expect(text).toContain(LINK);
+      expect(text).toContain("accept these changes");
+    });
+
+    it("sets URL and policy as user:<id>; an empty URL clears it", async () => {
+      s.setLinkConfig.mockResolvedValue(status());
+      const r = await post(`${page}/link`, { link_url: LINK, link_policy: "required" }, page);
+      expect(r.res.headers.get("location")).toBe(`${page}?notice=link`);
+      expect(s.setLinkConfig).toHaveBeenLastCalledWith("https://mcp.example.test/mcp", { linkUrl: LINK, linkPolicy: "required" }, "user:u1");
+      await post(`${page}/link`, { link_url: "", link_policy: "optional" }, page);
+      expect(s.setLinkConfig).toHaveBeenLastCalledWith("https://mcp.example.test/mcp", { linkUrl: null, linkPolicy: "optional" }, "user:u1");
+    });
+
+    it("a refusal (required without URL, bad URL) re-renders with the submitted values", async () => {
+      s.setLinkConfig.mockRejectedValue(new svc.ResourceServerError("A required link step needs a link URL; set one, or choose optional"));
+      const r = await post(`${page}/link`, { link_url: "http://bad.example/<x>", link_policy: "required" }, page);
+      expect(r.res.status).toBe(400);
+      expect(r.text).toContain("A required link step needs a link URL");
+      expect(r.text).toContain('value="http://bad.example/&lt;x&gt;"');
+      expect(r.text).toMatch(/<option value="required" selected>/);
+    });
+
+    it("an unknown policy value is refused without calling the service", async () => {
+      const r = await post(`${page}/link`, { link_url: LINK, link_policy: "mandatory" }, page);
+      expect(r.res.status).toBe(400);
+      expect(s.setLinkConfig).not.toHaveBeenCalled();
+    });
+
+    it("needs a CSRF token, a recent sign-in and an admin, like the neighbouring forms", async () => {
+      expect((await post(`${page}/link`, { link_url: LINK, link_policy: "optional" }, page, "wrong")).res.status).toBe(403);
+      reauth.mockReturnValue(Date.now() - 11 * MIN);
+      expect((await post(`${page}/link`, { link_url: LINK, link_policy: "optional" }, page)).res.status).toBe(401);
+      reauth.mockReturnValue(Date.now());
+      m("localUser", "findUnique").mockResolvedValue({ id: "lu1", isAdmin: false, isActive: true, user: { deactivatedAt: null } });
+      expect((await post(`${page}/link`, { link_url: LINK, link_policy: "optional" }, page)).res.status).toBe(403);
+      expect(s.setLinkConfig).not.toHaveBeenCalled();
+    });
   });
 
   describe("pending metadata", () => {

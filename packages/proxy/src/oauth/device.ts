@@ -1,6 +1,8 @@
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { Router, Request, Response } from "express";
 import { prisma } from "../db.js";
+import { createFlowRow } from "./flow-rows.js";
+import { sha256Hex } from "../crypto/hash.js";
 import { config } from "../config.js";
 import { clearSignedCookie } from "../cookies.js";
 import { createLogger } from "../logger.js";
@@ -193,7 +195,7 @@ deviceRouter.post("/oauth/device/code", async (req: Request, res: Response) => {
   }
 
   const deviceCode = randomBytes(32).toString("hex");
-  const deviceCodeHash = createHash("sha256").update(deviceCode).digest("hex");
+  const deviceCodeHash = sha256Hex(deviceCode);
   const userCode = generateUserCode();
   const expiresAt = new Date(Date.now() + DEVICE_CODE_TTL_MS);
 
@@ -282,19 +284,17 @@ async function startDeviceConsent(req: Request, res: Response, rawCode: string):
   // As in /oauth/authorize: a fresh-sign-in scope forces a re-authentication.
   const fresh = requestsFreshSignIn(lookupResourceServer(entry.resource), entry.scopes);
   const handle = randomBytes(24).toString("hex");
-  await prisma.authorizationRequest.create({
-    data: {
-      handle,
-      flowType: "device",
-      clientId: entry.clientId,
-      resource: entry.resource,
-      scopes: entry.scopes,
-      redirectUri: DEVICE_FLOW_REDIRECT_URI_SENTINEL,
-      state: userCode,
-      codeChallenge: DEVICE_FLOW_CODE_CHALLENGE_PLACEHOLDER,
-      requireFreshLogin: fresh,
-      expiresAt: entry.expiresAt,
-    },
+  await createFlowRow({
+    handle,
+    flowType: "device",
+    clientId: entry.clientId,
+    resource: entry.resource,
+    scopes: entry.scopes,
+    redirectUri: DEVICE_FLOW_REDIRECT_URI_SENTINEL,
+    state: userCode,
+    codeChallenge: DEVICE_FLOW_CODE_CHALLENGE_PLACEHOLDER,
+    requireFreshLogin: fresh,
+    expiresAt: entry.expiresAt,
   });
   bindFlow(req, res, handle);
   clearSignedCookie(res, "csrf_device");

@@ -1,4 +1,5 @@
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { sha256Hex } from "./hash.js";
 import { prisma } from "../db.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import { lookupResourceServer } from "../resource-registry.js";
@@ -61,7 +62,7 @@ export async function issueRefreshToken(
   db: Prisma.TransactionClient = prisma
 ): Promise<string> {
   const token = randomBytes(32).toString("hex");
-  const tokenHash = createHash("sha256").update(token).digest("hex");
+  const tokenHash = sha256Hex(token);
 
   await db.refreshToken.create({
     data: {
