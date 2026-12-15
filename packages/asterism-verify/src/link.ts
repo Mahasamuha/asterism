@@ -44,7 +44,10 @@ export interface LinkFinish extends LinkConfirmation {
  * page and must NOT link anything.
  */
 export interface LinkHelper {
+  /** Verifies the `state` and returns the redirect to asterism's confirm endpoint and the cookie to set. */
   start(state: string): Promise<LinkStart>;
+  /** Redeems `code` with the verifier from the cookie (`cookieHeader` is the request's `Cookie` header)
+   * and checks the confirmation matches the state. */
   finish(code: string, cookieHeader: string | undefined): Promise<LinkFinish>;
   /** The same deleting `Set-Cookie` value `finish` returns, for callers that want to clear the
    * cookie before (or even when) `finish` fails. */

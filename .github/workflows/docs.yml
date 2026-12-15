@@ -1,0 +1,70 @@
+name: Docs
+
+# Builds the verifier docs site (apps/docs: Starlight + TypeDoc API reference) on PRs and pushes to
+# main that touch its sources (see paths), and deploys it to GitHub Pages from main. Pages must be
+# set to "GitHub Actions" as the source.
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/docs/**
+      # The API reference is generated from the verifier's source.
+      - packages/asterism-verify/src/**
+      - packages/asterism-verify/package.json
+      - packages/asterism-verify/tsconfig.json
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - tsconfig.base.json
+      - .github/workflows/docs.yml
+  pull_request:
+    paths:
+      - apps/docs/**
+      # The API reference is generated from the verifier's source.
+      - packages/asterism-verify/src/**
+      - packages/asterism-verify/package.json
+      - packages/asterism-verify/tsconfig.json
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - tsconfig.base.json
+      - .github/workflows/docs.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Fails on broken internal links (starlight-links-validator) and TypeDoc warnings.
+      - run: pnpm --filter @mahasamuha/asterism-docs build
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: apps/docs/dist
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deployment
