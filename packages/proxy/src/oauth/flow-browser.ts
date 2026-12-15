@@ -1,10 +1,9 @@
 import type { Request, Response } from "express";
-import { prisma } from "../db.js";
 import { renderMessage } from "../pages.js";
 import { isFlowBound } from "../identity/flow-binding.js";
 import { getSessionUserId } from "../identity/session.js";
 import { isSelfLogin } from "../identity/self-login.js";
-import { setFlowRef } from "../request-context.js";
+import { findFlowRow } from "./flow-rows.js";
 import type { AuthorizationRequest } from "../generated/prisma/client.js";
 
 /** An AuthorizationRequest the user has authenticated for (T6/T7 wrote `subject`). */
@@ -23,6 +22,13 @@ export function isDeviceFlow(authRequest: Pick<AuthorizationRequest, "flowType">
   return authRequest.flowType === "device";
 }
 
+/** The origins the consent and interstitial forms must be allowed to submit to
+ * (form-action): the client's redirect_uri for a browser flow, whose POSTs end
+ * in a redirect to it; none for a device flow, whose POSTs render a page. */
+export function clientFormTargets(authRequest: Pick<AuthorizationRequest, "flowType" | "redirectUri">): string[] {
+  return isDeviceFlow(authRequest) ? [] : [authRequest.redirectUri];
+}
+
 /** True if `authRequest` may be used by a signed-in flow step: unexpired, has a
  * subject, and is not a self-login row (those carry no client, resource or PKCE
  * challenge and must never reach consent or mint a code). */
@@ -36,18 +42,15 @@ export function isUsableFlow(authRequest: AuthorizationRequest): authRequest is 
  * enough: the handle travels in URLs, so it is a bearer unless tied to a browser. */
 export async function loadFlow(handle: string | undefined): Promise<FlowRequest | null> {
   if (!handle) return null;
-  const authRequest = await prisma.authorizationRequest.findUnique({ where: { handle } });
+  const authRequest = await findFlowRow({ handle });
   if (!authRequest) return null;
-  setFlowRef(authRequest.flowRef);
   return isUsableFlow(authRequest) ? authRequest : null;
 }
 
 /** The flow whose outstanding link state carries `nonce` (its jti), whatever its
  * state: the caller decides what an unusable or mismatched row means. */
 export async function loadFlowByNonce(nonce: string): Promise<AuthorizationRequest | null> {
-  const authRequest = await prisma.authorizationRequest.findFirst({ where: { linkNonce: nonce } });
-  if (authRequest) setFlowRef(authRequest.flowRef);
-  return authRequest;
+  return findFlowRow({ linkNonce: nonce });
 }
 
 /** The browser-side checks for flow GETs and POSTs. Renders the error page and

@@ -50,10 +50,14 @@ of the page that contains the form, not the CSP of the redirect response. So the
 pages whose form submits to an off-origin redirect widen `form-action` on that
 page's own response, by exactly that target:
 
-- `GET /oauth/consent` for an authorization-code flow adds exactly the origin of the
+- `GET /oauth/consent` for an authorization-code flow, and the link interstitial
+  (account linking, see [link-hook.md](link-hook.md)), add exactly the origin of the
   client's `redirect_uri` for http(s) (for example `http://127.0.0.1:53124`), or its
-  scheme for a private-use scheme (for example `myapp:`). Approve and deny both
-  redirect there. Device-flow consent does not redirect and is not widened;
+  scheme for a private-use scheme (for example `myapp:`). Approve and deny, and the
+  interstitial's cancel and continue, redirect there. Device-flow pages do not
+  redirect and are not widened. Neither page names the link URL's origin: Approve
+  and Retry answer with a 200 page that continues to the link URL by meta refresh,
+  not a 302, so module link pages may redirect anywhere;
 - the device code-entry page (`GET /oauth/device`, and its re-renders after a
   rejected code) adds the origin of the identity provider's authorization endpoint
   (from OIDC discovery) when OIDC is on.
@@ -360,7 +364,8 @@ another resource server act for users against it; see
 
 It also has an "Account linking" section: the link URL users are sent to after consent,
 and whether linking is `required` or `optional`. A `link_url` the server publishes is
-applied only when you accept it; see [link-hook.md](link-hook.md). The CLI shows the
+applied only when you accept it; see [link-hook.md](link-hook.md). A link URL is https
+on the default port, or http on a loopback host for local development. The CLI shows the
 link settings in `resource-server show` but cannot set them.
 
 - Who is an admin. An OIDC user whose normalized `groups` claim (after

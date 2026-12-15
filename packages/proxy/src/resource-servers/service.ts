@@ -242,6 +242,11 @@ export interface ApproveParams {
   fingerprint: string;
 }
 
+/** Whether an identifier is already an approved resource server. */
+export async function isResourceServerApproved(identifier: string): Promise<boolean> {
+  return (await prisma.resourceServer.findUnique({ where: { identifier: identifier.trim() }, select: { id: true } })) !== null;
+}
+
 /** Approves a new server. Its metadata is fetched and validated first: a server
  * that cannot describe itself to this issuer cannot be approved. The fresh
  * fetch must match the one the operator reviewed (`fingerprint`), so a
@@ -250,7 +255,7 @@ export async function approveResourceServer(params: ApproveParams, actor: string
   const identifier = params.identifier.trim();
   const releaseClaims = checkReleaseClaims(params.releaseClaims);
   const alreadyApproved = () => new ResourceServerError(`${identifier} is already approved`);
-  if (await prisma.resourceServer.findUnique({ where: { identifier }, select: { id: true } })) throw alreadyApproved();
+  if (await isResourceServerApproved(identifier)) throw alreadyApproved();
 
   let fetched: Awaited<ReturnType<typeof fetchResourceMetadata>>;
   try {

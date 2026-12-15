@@ -1,10 +1,11 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { prisma } from "../db.js";
 import { createLogger } from "../logger.js";
 import { incrementCounter } from "../metrics.js";
 import { bodyOf, stringField } from "../http-params.js";
-import { setFlowRef } from "../request-context.js";
+import { findFlowRow } from "./flow-rows.js";
+import { sha256Hex } from "../crypto/hash.js";
 import { lookupResourceServer, type ResourceServer } from "../resource-registry.js";
 import { issueBoundCsrfToken, verifyBoundCsrfToken } from "../identity/csrf.js";
 import { allowFormSubmissionTo } from "../security-headers.js";
@@ -12,9 +13,8 @@ import { signLinkState, verifyOwnLinkState } from "../crypto/signing-keys.js";
 import { stripUnsafeText } from "../clients/cimd.js";
 import { bindFlow } from "../identity/flow-binding.js";
 import { limitOauthEndpoint } from "../rate-limit.js";
-import { REQUEST_USED_MESSAGE, isDeviceFlow, isUsableFlow, loadFlow, loadFlowByNonce, renderErrorPage, requireFlowBrowser, type FlowRequest } from "./flow-browser.js";
-import { CODE_CHALLENGE_PATTERN } from "./authorize.js";
-import { CODE_VERIFIER_PATTERN } from "./token.js";
+import { REQUEST_USED_MESSAGE, clientFormTargets, isDeviceFlow, isUsableFlow, loadFlow, loadFlowByNonce, renderErrorPage, requireFlowBrowser, type FlowRequest } from "./flow-browser.js";
+import { CODE_CHALLENGE_PATTERN, CODE_VERIFIER_PATTERN, s256Challenge } from "./pkce.js";
 import { OAuthError } from "./oauth-error.js";
 
 const log = createLogger("link");
@@ -45,8 +45,22 @@ function linkCsrfPurpose(handle: string): string {
   return `link:${handle}`;
 }
 
-function sha256Hex(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
+/** A resource server with a link step configured. */
+export type LinkServer = ResourceServer & { linkUrl: string };
+
+export function hasLinkUrl(resourceServer: ResourceServer): resourceServer is LinkServer {
+  return !!resourceServer.linkUrl;
+}
+
+/** The resource's server if it still has a link URL; otherwise renders the
+ * no-link error page and returns null. */
+function linkServerOrError(res: Response, resource: string): LinkServer | null {
+  const resourceServer = lookupResourceServer(resource);
+  if (!resourceServer || !hasLinkUrl(resourceServer)) {
+    renderErrorPage(res, NO_LINK_MESSAGE);
+    return null;
+  }
+  return resourceServer;
 }
 
 /** Sends the user to the resource server's link URL with a fresh signed state.
@@ -55,13 +69,16 @@ function sha256Hex(value: string): string {
  * LINK_TOTAL_TTL_MS after the request was created nor past the device flow's
  * device_code expiry. Also extends the flow-binding cookie to the new expiry:
  * the return, retry and confirm steps need it, and it is otherwise set once
- * for 10 minutes while a link flow can live for 60. */
-export async function beginLink(req: Request, res: Response, authRequest: FlowRequest, resourceServer: ResourceServer): Promise<void> {
-  const linkUrl = resourceServer.linkUrl;
-  if (!linkUrl) {
-    renderErrorPage(res, NO_LINK_MESSAGE);
-    return;
-  }
+ * for 10 minutes while a link flow can live for 60.
+ *
+ * Answers with a 200 page whose meta refresh goes to the link URL, not a 302.
+ * Chromium checks the consent page's form-action CSP against every hop of a
+ * redirect chain that follows a form POST, so a 302 chain (link URL, then the
+ * module's own redirects, possibly to its backend's identity provider) would be
+ * blocked unless the page had named every origin in advance, including a link
+ * URL changed since the page was rendered. A meta refresh is a plain navigation.
+ * The page is no-store: the state in its URL is a bearer. */
+export async function beginLink(req: Request, res: Response, authRequest: FlowRequest, resourceServer: LinkServer): Promise<void> {
   const now = new Date();
   const jti = randomUUID();
   let expiresAt = new Date(now.getTime() + LINK_STATE_TTL_MS);
@@ -91,24 +108,22 @@ export async function beginLink(req: Request, res: Response, authRequest: FlowRe
   }
 
   bindFlow(req, res, authRequest.handle, expiresAt.getTime() - now.getTime());
-  const state = await signLinkState({ sub: authRequest.subject, aud: authRequest.resource, jti, ttlMs: expiresAt.getTime() - now.getTime() });
-  const target = new URL(linkUrl);
+  const state = await signLinkState({ sub: authRequest.subject, resource: authRequest.resource, jti, ttlMs: expiresAt.getTime() - now.getTime() });
+  const target = new URL(resourceServer.linkUrl);
   target.searchParams.set("state", state);
   log.info({ resource: authRequest.resource }, "Redirecting to resource server link URL");
-  res.redirect(target.toString());
+  res.set("Cache-Control", "no-store");
+  res.status(200).render("link-redirect", { serverName: resourceServer.name, target: target.toString() });
 }
 
-/** The interstitial's forms POST here and are answered by a redirect to the link
- * URL (retry) or the client's redirect_uri (cancel/continue). Chromium checks
- * form-action against every hop of that chain, so this page's CSP names both
- * origins (the device flow only the link URL). */
-function allowInterstitialTargets(res: Response, authRequest: FlowRequest, linkUrl: string): void {
-  allowFormSubmissionTo(res, ...(isDeviceFlow(authRequest) ? [linkUrl] : [linkUrl, authRequest.redirectUri]));
-}
-
+/** The interstitial's forms POST here. Retry is answered by the redirect page
+ * (a navigation, not covered by form-action); cancel and continue by a redirect
+ * to the client's redirect_uri, which Chromium checks against this page's CSP.
+ * So the page names only the redirect_uri (nothing for a device flow). */
 function renderInterstitial(req: Request, res: Response, authRequest: FlowRequest, resourceServer: ResourceServer, outcome: LinkOutcome): void {
   const csrfToken = issueBoundCsrfToken(req, res, CSRF_COOKIE, linkCsrfPurpose(authRequest.handle), authRequest.subject);
-  if (resourceServer.linkUrl) allowInterstitialTargets(res, authRequest, resourceServer.linkUrl);
+  const formTargets = clientFormTargets(authRequest);
+  if (formTargets.length > 0) allowFormSubmissionTo(res, ...formTargets);
   res.render("link-interstitial", {
     flow: authRequest.handle,
     csrfToken,
@@ -139,7 +154,7 @@ async function loadLinkFlow(res: Response, stateParam: string): Promise<{ authRe
     renderErrorPage(res, INVALID_STATE_MESSAGE);
     return null;
   }
-  if (found.subject !== state.sub || found.resource !== state.aud || !found.approvedAt) {
+  if (found.subject !== state.sub || found.resource !== state.resource || !found.approvedAt) {
     log.warn("Link state does not match its flow (subject, resource or approval)");
     renderErrorPage(res, INVALID_STATE_MESSAGE);
     return null;
@@ -150,6 +165,26 @@ async function loadLinkFlow(res: Response, stateParam: string): Promise<{ authRe
 function queryString(req: Request, name: string): string {
   const value = req.query[name];
   return typeof value === "string" ? value : "";
+}
+
+/** The shared front of the interstitial's POSTs; null once an error page has been rendered. */
+async function loadInterstitialFlow(req: Request, res: Response): Promise<FlowRequest | null> {
+  const authRequest = await loadFlow(stringField(bodyOf(req), "flow"));
+  if (!authRequest) {
+    renderErrorPage(res, "This authorization request is invalid or has expired.");
+    return null;
+  }
+  if (!(await requireFlowBrowser(req, res, authRequest))) return null;
+  if (!verifyBoundCsrfToken(req, CSRF_COOKIE, linkCsrfPurpose(authRequest.handle), authRequest.subject)) {
+    renderErrorPage(res, "Invalid or missing CSRF token. Please reload and try again.", 403);
+    return null;
+  }
+  // At the interstitial: approved, and the outstanding nonce already used up by the return.
+  if (!authRequest.approvedAt || authRequest.linkNonce !== null) {
+    renderErrorPage(res, NOT_WAITING_MESSAGE);
+    return null;
+  }
+  return authRequest;
 }
 
 export function createLinkRouter(hooks: LinkHooks): Router {
@@ -172,11 +207,8 @@ export function createLinkRouter(hooks: LinkHooks): Router {
     const { authRequest, jti } = loaded;
     if (!(await requireFlowBrowser(req, res, authRequest))) return;
 
-    const linkUrl = lookupResourceServer(authRequest.resource)?.linkUrl;
-    if (!linkUrl) {
-      renderErrorPage(res, NO_LINK_MESSAGE);
-      return;
-    }
+    const resourceServer = linkServerOrError(res, authRequest.resource);
+    if (!resourceServer) return;
 
     const code = randomBytes(32).toString("hex");
     // A newer confirm replaces an older code: only the latest one redeems.
@@ -190,7 +222,7 @@ export function createLinkRouter(hooks: LinkHooks): Router {
     }
     incrementCounter("link_total", { outcome: "confirmed" });
     log.info({ resource: authRequest.resource }, "Link confirmed; code issued");
-    const target = new URL(linkUrl);
+    const target = new URL(resourceServer.linkUrl);
     target.searchParams.delete("state");
     target.searchParams.set("code", code);
     res.redirect(target.toString());
@@ -198,8 +230,9 @@ export function createLinkRouter(hooks: LinkHooks): Router {
 
   // Server to server, from the resource server's backend: no browser checks, no
   // CSRF, no client authentication. The PKCE verifier is the proof. Every failure
-  // is the same invalid_grant, and the code is burned before the verifier is
-  // compared, so a wrong guess spends it.
+  // is the same invalid_grant, and any attempt with a known live code burns it
+  // before the verifier is even checked, so a missing, malformed or wrong
+  // verifier spends it.
   router.post("/oauth/link/redeem", limitOauthEndpoint, async (req: Request, res: Response) => {
     res.set("Cache-Control", "no-store");
     const fail = (reason: string): never => {
@@ -209,11 +242,10 @@ export function createLinkRouter(hooks: LinkHooks): Router {
     };
     const body = bodyOf(req);
     const code = stringField(body, "code");
-    const verifier = stringField(body, "code_verifier");
-    if (!code || !verifier || !CODE_VERIFIER_PATTERN.test(verifier)) return fail("missing or malformed code or code_verifier");
+    if (!code) return fail("missing code");
 
     const codeHash = sha256Hex(code);
-    const row = await prisma.authorizationRequest.findUnique({ where: { linkCodeHash: codeHash } });
+    const row = await findFlowRow({ linkCodeHash: codeHash });
     if (!row) return fail("unknown code");
     const now = new Date();
     const burned = await prisma.authorizationRequest.updateMany({
@@ -221,16 +253,17 @@ export function createLinkRouter(hooks: LinkHooks): Router {
       data: { linkCodeHash: null, linkCodeChallenge: null, linkCodeExpiresAt: null },
     });
     if (burned.count !== 1) return fail("expired or already redeemed code");
-    setFlowRef(row.flowRef);
 
+    const verifier = stringField(body, "code_verifier");
+    if (!verifier || !CODE_VERIFIER_PATTERN.test(verifier)) return fail("missing or malformed code_verifier");
     const expected = Buffer.from(row.linkCodeChallenge ?? "");
-    const actual = Buffer.from(createHash("sha256").update(verifier).digest("base64url"));
+    const actual = Buffer.from(s256Challenge(verifier));
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return fail("code_verifier mismatch");
     if (!isUsableFlow(row) || !row.approvedAt || !row.linkNonce) return fail("flow no longer waiting on the link step");
 
     incrementCounter("link_total", { outcome: "redeemed" });
     log.info({ resource: row.resource }, "Link code redeemed");
-    res.status(200).json({ sub: row.subject, aud: row.resource, jti: row.linkNonce });
+    res.status(200).json({ sub: row.subject, resource: row.resource, jti: row.linkNonce });
   });
 
   router.get("/oauth/link/return", async (req: Request, res: Response) => {
@@ -261,42 +294,16 @@ export function createLinkRouter(hooks: LinkHooks): Router {
     }
     log.warn(fields, "Link step did not finish");
 
-    const resourceServer = lookupResourceServer(authRequest.resource);
-    if (!resourceServer?.linkUrl) {
-      renderErrorPage(res, NO_LINK_MESSAGE);
-      return;
-    }
+    const resourceServer = linkServerOrError(res, authRequest.resource);
+    if (!resourceServer) return;
     renderInterstitial(req, res, authRequest, resourceServer, outcome);
   });
-
-  /** The shared front of the interstitial's POSTs; null once an error page has been rendered. */
-  async function loadInterstitialFlow(req: Request, res: Response): Promise<FlowRequest | null> {
-    const authRequest = await loadFlow(stringField(bodyOf(req), "flow"));
-    if (!authRequest) {
-      renderErrorPage(res, "This authorization request is invalid or has expired.");
-      return null;
-    }
-    if (!(await requireFlowBrowser(req, res, authRequest))) return null;
-    if (!verifyBoundCsrfToken(req, CSRF_COOKIE, linkCsrfPurpose(authRequest.handle), authRequest.subject)) {
-      renderErrorPage(res, "Invalid or missing CSRF token. Please reload and try again.", 403);
-      return null;
-    }
-    // At the interstitial: approved, and the outstanding nonce already used up by the return.
-    if (!authRequest.approvedAt || authRequest.linkNonce !== null) {
-      renderErrorPage(res, NOT_WAITING_MESSAGE);
-      return null;
-    }
-    return authRequest;
-  }
 
   router.post("/oauth/link/retry", async (req: Request, res: Response) => {
     const authRequest = await loadInterstitialFlow(req, res);
     if (!authRequest) return;
-    const resourceServer = lookupResourceServer(authRequest.resource);
-    if (!resourceServer?.linkUrl) {
-      renderErrorPage(res, NO_LINK_MESSAGE);
-      return;
-    }
+    const resourceServer = linkServerOrError(res, authRequest.resource);
+    if (!resourceServer) return;
     incrementCounter("link_total", { outcome: "retried" });
     await beginLink(req, res, authRequest, resourceServer);
   });

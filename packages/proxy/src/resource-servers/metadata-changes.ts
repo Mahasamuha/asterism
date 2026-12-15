@@ -2,7 +2,7 @@
 // what asterism issues at once, but a change that widens access (a new scope, a
 // flag dropped, a different consent text) waits for the operator. These
 // functions decide what counts as widening and what stays in force meanwhile.
-import { createHash } from "node:crypto";
+import { sha256Hex } from "../crypto/hash.js";
 import type { DeclaredScope, ResourceMetadata } from "./metadata.js";
 
 export type ScopeFlag = "step_up" | "short_lived" | "fresh_sign_in";
@@ -65,7 +65,7 @@ export function snapshotChanged(a: SnapshotView, b: SnapshotView): boolean {
  * accepted unseen. The first 16 hex characters of a SHA-256 over the canonical
  * form of what the operator is shown; scope order does not matter. */
 export function pendingFingerprint(metadata: unknown): string {
-  return createHash("sha256").update(canonicalView(snapshotView(metadata))).digest("hex").slice(0, 16);
+  return sha256Hex(canonicalView(snapshotView(metadata))).slice(0, 16);
 }
 
 /** What `candidate` would widen compared with `inForce`, scope by scope. Scopes

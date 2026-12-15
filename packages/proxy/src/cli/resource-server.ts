@@ -14,14 +14,11 @@
 // only; each change also issues a Postgres NOTIFY that the running proxy
 // listens for (resource-servers/registry-listener.ts), so it rebuilds its
 // in-memory registry at once and the change takes effect immediately.
-import { createInterface } from "node:readline/promises";
 import { prisma } from "../db.js";
 import {
   acceptPendingMetadata,
-  approveResourceServer,
   getResourceServer,
   listResourceServers,
-  previewResourceServer,
   refreshMetadata,
   removeResourceServer,
   setScopePolicy,
@@ -29,6 +26,7 @@ import {
   type ResourceServerStatus,
 } from "../resource-servers/service.js";
 import type { PendingChange } from "../resource-servers/metadata-changes.js";
+import { runApprove } from "./resource-server-approve.js";
 import { parseResourceServerArgs, USAGE, UsageError } from "./resource-server-args.js";
 
 const ACTOR = "cli";
@@ -89,18 +87,6 @@ function printStatus(s: ResourceServerStatus): void {
   }
 }
 
-/** Asks a yes/no question on the terminal. Refuses to guess without one: a
- * non-interactive run has to say --yes. */
-async function confirm(question: string): Promise<boolean> {
-  if (!process.stdin.isTTY) throw new Error("Not a terminal; pass --yes to approve without being asked");
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim());
-  } finally {
-    rl.close();
-  }
-}
-
 async function main(): Promise<number> {
   let cmd;
   try {
@@ -129,35 +115,8 @@ async function main(): Promise<number> {
     case "show":
       printStatus(await getResourceServer(cmd.identifier));
       return 0;
-    case "approve": {
-      // Show what is being approved (link_url included), then approve exactly that
-      // document: the fingerprint makes the service refuse if it changes meanwhile.
-      if (await prisma.resourceServer.findUnique({ where: { identifier: cmd.identifier.trim() }, select: { id: true } })) {
-        throw new Error(`${cmd.identifier} is already approved`);
-      }
-      const preview = await previewResourceServer(cmd.identifier, cmd.internal);
-      if (!preview.ok) {
-        console.error(`Cannot approve ${cmd.identifier}: ${preview.error}`);
-        return 1;
-      }
-      const md = preview.metadata;
-      console.log(`Metadata published by ${cmd.identifier}:`);
-      console.log(`  name:     ${md.resourceName ?? "(none)"}`);
-      console.log(`  scopes:   ${md.scopes.map((sc) => sc.name).join(", ")}`);
-      console.log(`  link_url: ${md.linkUrl ?? "(none)"}${md.linkUrl ? "  (approving stores it as where users are sent after consent)" : ""}`);
-      if (preview.linkWarning) console.log(`  WARNING: ${preview.linkWarning}`);
-      if (!cmd.yes && !(await confirm("Approve this server?"))) {
-        console.log("Not approved.");
-        return 1;
-      }
-      const s = await approveResourceServer(
-        { identifier: cmd.identifier, displayName: cmd.name, internal: cmd.internal, releaseClaims: cmd.releaseClaims, fingerprint: preview.fingerprint },
-        ACTOR
-      );
-      console.log(`Approved ${s.identifier}`);
-      printStatus(s);
-      return 0;
-    }
+    case "approve":
+      return runApprove(cmd, printStatus);
     case "set": {
       const s = await updateResourceServer(
         cmd.identifier,

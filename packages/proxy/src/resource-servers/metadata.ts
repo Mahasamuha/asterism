@@ -120,8 +120,9 @@ function member(obj: Record<string, unknown>, key: string): unknown {
  * (the same port-443-only rule the fetch path applies, clients/safe-fetch.ts
  * checkPort), no credentials, no fragment, and not on this issuer's own origin
  * (asterism never sends a user to itself as a link page). The URL parser drops
- * an explicit ":443", so any remaining port is a non-default one. Returns the
- * URL as given.
+ * an explicit ":443", so any remaining port is a non-default one. The one
+ * exception is local development: http: on a loopback host, any port (the same
+ * allowance parseIdentifier makes). Returns the URL as given.
  */
 export function parseLinkUrl(value: unknown, issuer: string, where = "link_url"): string {
   if (typeof value !== "string" || value === "" || value.length > LINK_URL_MAX_LENGTH) {
@@ -134,8 +135,9 @@ export function parseLinkUrl(value: unknown, issuer: string, where = "link_url")
   } catch {
     throw new ResourceMetadataError(`${where} must be an absolute URL`);
   }
-  if (url.protocol !== "https:") throw new ResourceMetadataError(`${where} must be an https: URL`);
-  if (url.port !== "") throw new ResourceMetadataError(`${where} must use the default https port (443)`);
+  const loopbackHttp = url.protocol === "http:" && isLoopbackHost(url.hostname);
+  if (url.protocol !== "https:" && !loopbackHttp) throw new ResourceMetadataError(`${where} must be an https: URL (or http: on a loopback host)`);
+  if (url.port !== "" && !loopbackHttp) throw new ResourceMetadataError(`${where} must use the default https port (443)`);
   if (url.username !== "" || url.password !== "") throw new ResourceMetadataError(`${where} must not contain credentials`);
   if (url.hash !== "" || value.includes("#")) throw new ResourceMetadataError(`${where} must not contain a fragment`);
   if (url.origin === new URL(issuer).origin) throw new ResourceMetadataError(`${where} must not point at this authorization server (${url.origin})`);

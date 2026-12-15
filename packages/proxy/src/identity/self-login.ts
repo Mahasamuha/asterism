@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { Request, Response } from "express";
-import { prisma } from "../db.js";
+import { createFlowRow } from "../oauth/flow-rows.js";
 import type { AuthorizationRequest } from "../generated/prisma/client.js";
 import { bindFlow } from "./flow-binding.js";
 
@@ -26,19 +26,17 @@ export const FRESH_LOGIN_MAX_AGE_S = 10 * 60;
  * and a max_age check on auth_time; local: the password form always does). */
 export async function createSelfLoginRequest(returnTo: string, req: Request, res: Response, opts: { fresh?: boolean } = {}): Promise<string> {
   const handle = randomBytes(24).toString("hex");
-  await prisma.authorizationRequest.create({
-    data: {
-      handle,
-      flowType: "self_login",
-      clientId: "urn:mcp-auth:self",
-      resource: "urn:mcp-auth:self",
-      scopes: [],
-      redirectUri: SELF_LOGIN_REDIRECT_URI_SENTINEL,
-      state: returnTo,
-      codeChallenge: "self-login-no-pkce",
-      requireFreshLogin: opts.fresh === true,
-      expiresAt: new Date(Date.now() + SELF_LOGIN_TTL_MS),
-    },
+  await createFlowRow({
+    handle,
+    flowType: "self_login",
+    clientId: "urn:mcp-auth:self",
+    resource: "urn:mcp-auth:self",
+    scopes: [],
+    redirectUri: SELF_LOGIN_REDIRECT_URI_SENTINEL,
+    state: returnTo,
+    codeChallenge: "self-login-no-pkce",
+    requireFreshLogin: opts.fresh === true,
+    expiresAt: new Date(Date.now() + SELF_LOGIN_TTL_MS),
   });
   // Bind the flow to this browser: login and the OIDC callback refuse an
   // unbound flow, so the self-login can only be completed here.

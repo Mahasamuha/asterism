@@ -140,6 +140,7 @@ describe("validateResourceMetadata", () => {
     // Invalid rejects the document, like resource_name does.
     it.each([
       ["http", "http://relay.example/link"],
+      ["http on a non-loopback host with a port", "http://example.com:3001/x"],
       ["port 8443", "https://relay.example:8443/link"],
       ["credentials", "https://user:pw@relay.example/link"],
       ["fragment", "https://relay.example/link#x"],
@@ -162,6 +163,13 @@ describe("validateResourceMetadata", () => {
       expect(linkUrlOriginWarning(ID, null)).toBeNull();
       expect(linkUrlOriginWarning(ID, "https://accounts.other.example/link")).toMatch(/accounts\.other\.example.*relay\.example/);
       expect(linkUrlOriginWarning(ID, "https://sub.relay.example/link")).not.toBeNull();
+    });
+    it.each(["http://localhost:3001/x", "http://127.0.0.1/x", "http://[::1]:8080/x"])("accepts loopback http %s", (u) => {
+      expect(parseLinkUrl(u, ISSUER)).toBe(u);
+    });
+    it("rejects http://example.com/x and a loopback link on the issuer's own origin", () => {
+      expect(() => parseLinkUrl("http://example.com/x", ISSUER)).toThrow(/https: URL \(or http: on a loopback host\)/);
+      expect(() => parseLinkUrl("http://localhost:3000/link", "http://localhost:3000")).toThrow(/must not point at this authorization server/);
     });
     it("parseLinkUrl names the field it was given", () => {
       expect(() => parseLinkUrl("http://x.example", ISSUER, "The link URL")).toThrow(/The link URL must be an https/);

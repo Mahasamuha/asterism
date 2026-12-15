@@ -56,8 +56,11 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   });
 });
 
-// The policy (and the per-page widening of form-action on the consent and
-// device-entry pages) lives in security-headers.ts.
+// The policy lives in security-headers.ts, with the per-page widening of
+// form-action: the consent page and the link interstitial name the client's
+// redirect_uri (browser flows only; device flows add nothing), and the
+// device-entry page names the identity provider's authorization endpoint when
+// OIDC is on.
 const sendHsts = new URL(config.issuerUrl).protocol === "https:";
 
 app.use((_req: Request, res: Response, next: NextFunction) => {

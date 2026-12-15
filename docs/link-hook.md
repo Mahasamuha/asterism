@@ -14,8 +14,10 @@ Browser (authorize) flow:
 
 1. The user approves on the consent page (`/oauth/consent`).
 2. If the resource server has an approved link URL, asterism does not issue the
-   authorization code yet. It marks the request approved and redirects the
-   browser to `<link_url>?state=<JWT>`.
+   authorization code yet. It marks the request approved and answers with a small
+   asterism page that sends the browser on to `<link_url>?state=<JWT>` (a meta
+   refresh, with a "Continue" link as fallback). It is not a 302; see "Content
+   Security Policy".
 3. The module proves the browser is the user's (the confirmation step, below),
    links the account on its own pages, then redirects the browser to
    `<issuer>/oauth/link/return?state=<same JWT>&outcome=...`.
@@ -56,7 +58,10 @@ Constraints (the same validator runs on metadata and on a value an admin
 types):
 
 - A non-empty string of at most 2048 characters, no control or format characters.
-- An absolute `https:` URL on the default port (443). No credentials, no fragment.
+- An absolute URL that is either `https:` on the default port (443), or `http:`
+  on any port with a loopback host (`localhost`, `127.0.0.1`, `[::1]`), the same
+  rule as resource identifiers. The loopback form is for local development with
+  asterism-verify's `insecureCookies`. No credentials, no fragment.
 - Not on asterism's own origin. Asterism never sends a user to itself as a link
   page, so such a URL is rejected.
 - An existing query string is kept; asterism adds `state` to it.
@@ -74,8 +79,11 @@ approves it (see "Operators" below).
 keys as access tokens.
 
 - Header: `typ: link-state+jwt`.
-- Claims: `iss` (the asterism issuer), `aud` (the resource identifier, a single
-  string), `sub` (the asterism user id), `jti` (a one-time nonce), `iat`, `exp`.
+- Claims: `iss` (the asterism issuer), `sub` (the asterism user id), `resource`
+  (the resource identifier, a single string), `jti` (a one-time nonce), `iat`,
+  `exp`. There is deliberately no `aud`: a leaked state must not pass as an
+  access token at a module whose JWT check ignores `typ`, and a generic audience
+  check fails on it. A state that carries `aud` is rejected.
 - Lifetime: 10 minutes from when the user is sent, shortened if the request has
   less life left (see "Timeouts").
 
@@ -85,7 +93,8 @@ Verify it with `@mahasamuha/asterism-verify` 0.4.0 or later:
 const { sub, jti, expiresAt } = await verifier.verifyLinkState(state);
 ```
 
-It checks the signature, `typ`, `iss`, `aud` and `exp`. Failures throw
+It checks the signature, `typ`, `iss`, `resource` and `exp`, and rejects a state
+that carries `aud`. Failures throw
 `TokenValidationError`. It does not enforce single use of `jti`; asterism does
 that when the browser returns.
 
@@ -127,14 +136,16 @@ module and asterism.
    code=<code>&code_verifier=<verifier>
    ```
 
-   Success is `200 {"sub": "...", "aud": "...", "jti": "..."}`. Every failure
+   Success is `200 {"sub": "...", "resource": "...", "jti": "..."}`. Every failure
    is `400 {"error": "invalid_grant"}` with no detail: unknown, expired or
    already-used code, a wrong verifier, a malformed request, or a flow that is
    no longer waiting on the link step. There is no client authentication; the
    verifier is the proof. The code lasts 2 minutes and is single use. It is
-   burned on any attempt, so a wrong verifier does not get a second guess.
+   burned on any redeem attempt that carries the code, including one with a
+   missing or malformed `code_verifier`, so a wrong verifier does not get a
+   second guess.
    The endpoint is rate limited like the other OAuth endpoints.
-4. The module checks that `aud` is its own resource identifier and that `sub`
+4. The module checks that `resource` is its own resource identifier and that `sub`
    and `jti` equal the state's. Only then does it sign the user in to its
    backend and store the link for `sub`.
 5. The module redirects the browser to the return URL (below).
@@ -172,14 +183,15 @@ API, and the cookie details. This is the recommended path.
 
 Asterism cannot enforce any of this. The module is responsible for all of it:
 
-- Verify the state (signature, `typ`, `iss`, your `aud`, `exp`).
+- Verify the state (signature, `typ`, `iss`, `exp`). Compare its `resource`
+  with your own identifier. Reject a state that carries `aud`.
 - Generate a PKCE S256 verifier per attempt (32 random bytes, base64url) and
   keep it in a cookie with the `__Host-` prefix, `Secure`, `HttpOnly`,
   `SameSite=Lax`, path `/`, no `Domain`. Never take the verifier from a URL or
   any other input the attacker can set.
 - Redeem the code at `/oauth/link/redeem` with that verifier before anything
-  else, and treat anything but a 200 with `{ sub, aud, jti }` as failure.
-- Check `aud` is your own identifier and `sub` and `jti` equal the state's.
+  else, and treat anything but a 200 with `{ sub, resource, jti }` as failure.
+- Check `resource` is your own identifier and `sub` and `jti` equal the state's.
 - Clear the cookie when the code comes back, whether or not redemption works.
 - Never store a link, or sign in to your backend for the user, before
   redemption has succeeded.
@@ -231,8 +243,10 @@ The return is a redirect through the user's browser, so the user can edit the
 URL. Forging `outcome=linked` lets a user finish connecting without having
 linked, and affects only that user. Therefore:
 
-- `required` guarantees the experience (users are pushed through linking),
-  not access control. Never rely on it for authorization.
+- `required` shapes the user's path through asterism only. It is not enforced
+  cryptographically, and asterism cannot tell a real `linked` from a forged one.
+  The module must itself refuse service to users it has not linked. Never rely
+  on `required` for authorization.
 - Handle an unlinked `sub` on every call, for example by answering with a URL
   elicitation that sends the user to your link page. Users can unlink later,
   and backend credentials can be revoked after the fact.
@@ -248,7 +262,7 @@ linking"). The buttons:
 |---|---|---|
 | cancel | always | Denies the request. Browser flow: `access_denied` to the client's `redirect_uri`. Device flow: the device code is denied and the poll gets `access_denied`. |
 | continue without linking | `optional` only | Finishes the approval as if the link had succeeded. A POST to it under `required` is refused (403). |
-| retry linking | always | Sends the browser to the link URL again with a fresh state; the previous one is dead. |
+| retry linking | always | Sends the browser to the link URL again with a fresh state (through the same continue page as Approve, not a 302); the previous one is dead. |
 
 Asterism never shows the module's `error_description`.
 
@@ -292,8 +306,8 @@ After that:
 
 ### Entering or clearing it by hand
 
-The server's admin page has an "Account linking" card: link URL (https, default
-port, at most 2048 characters; empty clears it, which turns the link step off)
+The server's admin page has an "Account linking" card: link URL (https on the
+default port, or http on a loopback host; at most 2048 characters; empty clears it, which turns the link step off)
 and a policy. The change needs the CSRF token and a recent sign-in, like other
 admin changes, and writes an audit entry. The CLI shows the link settings in
 `resource-server show` but has no flag to set them.
@@ -375,11 +389,17 @@ X-Request-Id"), so you can correlate it with a caller's trace.
 
 ### Content Security Policy
 
-The consent page's `form-action` is widened to the link URL's origin, and the
-interstitial's to the link URL and, in the browser flow, the client's
-`redirect_uri` origin. Chromium checks `form-action` against every hop of a
-redirect chain after a form POST, so Approve (POST, then redirect to the link
-URL) and the interstitial buttons would otherwise be blocked. If a button
-appears to do nothing, check the browser console for a `form-action` violation
-and compare the origin with the stored link URL; a link URL that redirects to a
-different origin before reaching the module's page will be blocked.
+Approve (consent page) and retry (interstitial) answer with a 200 page
+(`Cache-Control: no-store`) that continues to the link URL with a meta refresh,
+plus a "Continue" link as fallback, not with a 302. Chromium checks `form-action`
+on every redirect after a form POST, so a 302 chain would make the module's own
+redirects part of the consent form submission. That would block a module that
+redirects to a third origin (for example its backend's sign-in), and the consent
+page itself if an admin changed the link URL while it was open. Because the
+browser now leaves the form POST before reaching the link URL, module link pages
+may redirect anywhere.
+
+The consent page's and the interstitial's `form-action` name only the client's
+`redirect_uri` (browser flows), and nothing extra for device flows. They do not
+name the link URL's origin. If a button appears to do nothing, check the browser
+console for a `form-action` violation.

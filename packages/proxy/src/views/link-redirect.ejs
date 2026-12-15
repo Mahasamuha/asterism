@@ -1,0 +1,19 @@
+<%#
+  Sent instead of a 302 when the consent or retry POST starts the resource
+  server's account-linking step. A meta refresh is a navigation, not a form
+  submission, so the page's form-action CSP does not apply to it or to the
+  module's own redirects after it.
+  serverName; target (the link URL with the signed state; a bearer, so the
+  response is never cached); requestReference (set by the app on every response).
+-%>
+<%- include('partials/top', { title: "Continuing to " + serverName, heading: null }) %>
+    <meta http-equiv="refresh" content="0;url=<%= target %>">
+    <div class="panel">
+      <span class="glyph lg info" aria-hidden="true">i</span>
+      <h1>Linking your account</h1>
+      <p>Continuing to <%= serverName %> to link your account…</p>
+      <p class="actions"><a class="button" href="<%= target %>">Continue</a></p>
+      <p class="help">If nothing happens, select Continue. If that doesn't work either, start again from the application.</p>
+      <% if (typeof requestReference !== "undefined" && requestReference) { %><p class="help">If you report this, include reference <code><%= requestReference %></code>.</p><% } %>
+    </div>
+<%- include('partials/bottom') %>

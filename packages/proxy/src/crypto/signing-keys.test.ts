@@ -13,7 +13,7 @@ vi.mock("../config.js", () => ({ config: { issuerUrl: "https://as.example.test",
 vi.mock("../db.js", () => ({ prisma: { signingKey: { findFirst: h.findFirst, create: h.create, findMany: h.findMany, update: h.update, deleteMany: h.deleteMany }, $transaction: h.transaction } }));
 
 import { Prisma } from "../generated/prisma/client.js";
-import { decodeJwt, decodeProtectedHeader, SignJWT } from "jose";
+import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify, SignJWT } from "jose";
 import { makeEs256Key } from "../test-helpers/keys.js";
 import { AccessTokenVerificationError, LinkStateVerificationError, ensureActiveSigningKey, getJwks, rotateSigningKey, signJwt, signLinkState, verifyOwnAccessToken, verifyOwnLinkState } from "./signing-keys.js";
 
@@ -195,7 +195,7 @@ describe("verifyOwnAccessToken", () => {
 
 describe("link state", () => {
   const AUD = "https://mcp.example.test";
-  const claims = { sub: "u1", aud: AUD, jti: "j1", ttlMs: 600_000 };
+  const claims = { sub: "u1", resource: AUD, jti: "j1", ttlMs: 600_000 };
 
   async function signedBy(key: Awaited<ReturnType<typeof makeEs256Key>>) {
     h.findFirst.mockResolvedValueOnce({ kid: key.kid, privateJwk: key.privateJwk });
@@ -207,7 +207,17 @@ describe("link state", () => {
     const state = await signedBy(key);
     expect(decodeProtectedHeader(state)).toMatchObject({ typ: "link-state+jwt", alg: "ES256", kid: "active" });
     h.findMany.mockResolvedValueOnce([{ publicJwk: key.publicJwk }]);
-    expect(await verifyOwnLinkState(state)).toEqual({ sub: "u1", aud: AUD, jti: "j1" });
+    expect(await verifyOwnLinkState(state)).toEqual({ sub: "u1", resource: AUD, jti: "j1" });
+  });
+
+  it("carries the resource as a private claim and no aud, so an audience-checking verifier rejects it", async () => {
+    const key = await makeEs256Key("active");
+    const state = await signedBy(key);
+    const payload = decodeJwt(state);
+    expect(payload["resource"]).toBe(AUD);
+    expect("aud" in payload).toBe(false);
+    const jwks = createLocalJWKSet({ keys: [key.publicJwk] });
+    await expect(jwtVerify(state, jwks, { audience: AUD })).rejects.toThrow();
   });
 
   it("verifies with a retired key still in the JWKS", async () => {
@@ -221,7 +231,7 @@ describe("link state", () => {
   it("rejects an expired state and garbage", async () => {
     const key = await makeEs256Key("k");
     h.findFirst.mockResolvedValueOnce({ kid: key.kid, privateJwk: key.privateJwk });
-    const expired = await new SignJWT({ iss: "https://as.example.test", sub: "u1", aud: AUD, jti: "j" })
+    const expired = await new SignJWT({ iss: "https://as.example.test", sub: "u1", resource: AUD, jti: "j" })
       .setProtectedHeader({ alg: "ES256", kid: key.kid, typ: "link-state+jwt" })
       .setExpirationTime(Math.floor(Date.now() / 1000) - 10)
       .sign(key.privateKey);
@@ -233,7 +243,7 @@ describe("link state", () => {
 
   /** A link-state JWT with the given claims, signed by `key` with the right typ and the right issuer unless overridden. */
   async function craft(key: Awaited<ReturnType<typeof makeEs256Key>>, claims: Record<string, unknown>) {
-    const jwt = await new SignJWT({ iss: "https://as.example.test", sub: "u1", aud: AUD, jti: "j1", ...claims })
+    const jwt = await new SignJWT({ iss: "https://as.example.test", sub: "u1", resource: AUD, jti: "j1", ...claims })
       .setProtectedHeader({ alg: "ES256", kid: key.kid, typ: "link-state+jwt" })
       .setIssuedAt()
       .setExpirationTime("5m")
@@ -246,7 +256,9 @@ describe("link state", () => {
     ["another issuer", { iss: "https://evil.example.test" }, /iss/i],
     ["no sub", { sub: undefined }, /sub is missing/],
     ["no jti", { jti: undefined }, /jti is missing/],
-    ["an array aud", { aud: [AUD, "https://other.test"] }, /aud must be a single string/],
+    ["no resource", { resource: undefined }, /resource must be/],
+    ["a string aud", { aud: AUD }, /aud must be absent/],
+    ["an array aud", { aud: [AUD, "https://other.test"] }, /aud must be absent/],
   ])("rejects a state with %s", async (_n, claims, message) => {
     const key = await makeEs256Key("k");
     const jwt = await craft(key, claims);

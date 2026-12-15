@@ -1,8 +1,7 @@
 import { Router, Request, Response } from "express";
 import { createLogger } from "../logger.js";
 import { config } from "../config.js";
-import { prisma } from "../db.js";
-import { setFlowRef } from "../request-context.js";
+import { findFlowRow } from "../oauth/flow-rows.js";
 import { handleUpstreamCallback } from "./oidc.js";
 import { isSelfLogin, selfLoginReturnPath } from "./self-login.js";
 import { isFlowBound } from "./flow-binding.js";
@@ -34,8 +33,8 @@ oidcRouter.get("/oauth/callback", async (req: Request, res: Response) => {
   }
   const { authRequestHandle, userId } = result;
 
-  const authRequest = await prisma.authorizationRequest.findUniqueOrThrow({ where: { handle: authRequestHandle } });
-  setFlowRef(authRequest.flowRef);
+  const authRequest = await findFlowRow({ handle: authRequestHandle });
+  if (!authRequest) throw new Error("Authorization request not found");
   // A session is set for every flow type: /grants needs one for self-login, and
   // consent requires a session for flow.subject (same browser that logged in).
   await startSession(res, userId);

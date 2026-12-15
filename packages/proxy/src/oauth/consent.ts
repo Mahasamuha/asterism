@@ -1,4 +1,5 @@
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { sha256Hex } from "../crypto/hash.js";
 import { Router, Request, Response } from "express";
 import { prisma } from "../db.js";
 import { renderMessage } from "../pages.js";
@@ -13,8 +14,8 @@ import { bodyOf, stringField } from "../http-params.js";
 import { requestsFreshSignIn } from "./fresh-sign-in.js";
 import { delegableTargets, parseShownDelegations, recordDelegations } from "./delegations.js";
 import { allowFormSubmissionTo, CONSENT_FORM_SCRIPT } from "../security-headers.js";
-import { REQUEST_USED_MESSAGE, isDeviceFlow, loadFlow, renderErrorPage, requireFlowBrowser, type FlowRequest } from "./flow-browser.js";
-import { beginLink } from "./link.js";
+import { REQUEST_USED_MESSAGE, clientFormTargets, isDeviceFlow, loadFlow, renderErrorPage, requireFlowBrowser, type FlowRequest } from "./flow-browser.js";
+import { beginLink, hasLinkUrl } from "./link.js";
 import type { AuthorizationRequest, Prisma } from "../generated/prisma/client.js";
 
 const log = createLogger("consent");
@@ -126,7 +127,7 @@ async function issueAuthCodeAndRedirect(
   resolveGrantId: (tx: Tx) => Promise<string>
 ): Promise<void> {
   const code = randomBytes(32).toString("hex");
-  const codeHash = createHash("sha256").update(code).digest("hex");
+  const codeHash = sha256Hex(code);
 
   const issued = await prisma.$transaction(async (tx) => {
     if (!(await consumeRequest(tx, authRequest.handle))) return false;
@@ -323,12 +324,13 @@ consentRouter.get("/oauth/consent", async (req: Request, res: Response) => {
 
   // Bound to this flow and its user, so a token minted for one flow cannot approve another.
   const csrfToken = issueBoundCsrfToken(req, res, "csrf_consent", consentCsrfPurpose(authRequest.handle), authRequest.subject);
-  // Approve and deny both answer the POST with a redirect to the client's
-  // redirect_uri, and Approve answers with a redirect to the server's link URL
-  // when it has one. The browser checks form-action against this page's CSP, not
-  // the 302's, so this page must allow those targets. A device flow's POST
-  // renders a page and never redirects to the client, so only the link URL.
-  const formTargets = [...(isDeviceFlow(authRequest) ? [] : [authRequest.redirectUri]), ...(resourceServer.linkUrl ? [resourceServer.linkUrl] : [])];
+  // Approve (without a link step) and deny answer the POST with a redirect to
+  // the client's redirect_uri. The browser checks form-action against this page's
+  // CSP, not the 302's, so this page must allow it. A device flow's POST renders
+  // a page and never redirects to the client. The link step is not listed: Approve
+  // answers a link server with a 200 redirect page (see beginLink), a navigation
+  // that form-action does not govern, so a link URL changed since this GET is fine.
+  const formTargets = clientFormTargets(authRequest);
   if (formTargets.length > 0) allowFormSubmissionTo(res, ...formTargets);
   res.render("consent", {
     flow: authRequest.handle,
@@ -479,7 +481,7 @@ consentRouter.post("/oauth/consent", async (req: Request, res: Response) => {
   const resourceServer = await approvableServer(res, authRequest);
   if (!resourceServer) return;
 
-  if (resourceServer.linkUrl) {
+  if (hasLinkUrl(resourceServer)) {
     // The code/grant wait for the resource server's answer (see link.ts).
     incrementCounter("consent_total", { outcome: "approved_to_link" });
     await beginLink(req, res, authRequest, resourceServer);

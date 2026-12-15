@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 const db = vi.hoisted(() => ({
   prisma: {
-    authorizationRequest: { findUnique: vi.fn(), update: vi.fn() },
+    authorizationRequest: { findFirst: vi.fn(), update: vi.fn() },
     localUser: { findUnique: vi.fn() },
     user: { findUniqueOrThrow: vi.fn() },
   },
@@ -308,7 +308,7 @@ describe("POST /auth/login", () => {
     expect(la.validateLocalUser).toHaveBeenCalledWith("alice", "pw");
     expect(jar.cookies.has("session")).toBe(true);
     expect(jar.cookies.has("reauth")).toBe(true); // a password was just entered
-    expect(db.prisma.authorizationRequest.findUnique).not.toHaveBeenCalled();
+    expect(db.prisma.authorizationRequest.findFirst).not.toHaveBeenCalled();
   });
 
   it.each(ISSUERS)("P0 success clears the login CSRF cookie under its wire name at Path=/ (%s)", async (issuer) => {
@@ -321,7 +321,7 @@ describe("POST /auth/login", () => {
   });
 
   it("P0 an OAuth flow records the subject and continues to consent", async () => {
-    db.prisma.authorizationRequest.findUnique.mockResolvedValue({ handle: "h/1", flowType: "oauth", redirectUri: "https://c.example.test/cb", expiresAt: new Date(Date.now() + 60_000) });
+    db.prisma.authorizationRequest.findFirst.mockResolvedValue({ handle: "h/1", flowType: "oauth", redirectUri: "https://c.example.test/cb", expiresAt: new Date(Date.now() + 60_000) });
     const { jar, csrf } = await withCsrfBound("/auth/login?flow=h/1", "h/1");
     const res = await post(jar, { username: "a", password: "b", flow: "h/1", csrf_token: csrf });
     expect(res.headers.get("location")).toBe("/oauth/consent?flow=h%2F1");
@@ -330,21 +330,21 @@ describe("POST /auth/login", () => {
 
   it("P0 a self-login flow returns to its stored path (default /grants) and skips consent", async () => {
     const future = new Date(Date.now() + 60_000);
-    db.prisma.authorizationRequest.findUnique.mockResolvedValue({ handle: "s", flowType: "self_login", redirectUri: "urn:mcp-auth:self-login", state: "/grants/x", expiresAt: future });
+    db.prisma.authorizationRequest.findFirst.mockResolvedValue({ handle: "s", flowType: "self_login", redirectUri: "urn:mcp-auth:self-login", state: "/grants/x", expiresAt: future });
     const a = await withCsrfBound("/auth/login", "s");
     expect((await post(a.jar, { username: "a", password: "b", flow: "s", csrf_token: a.csrf })).headers.get("location")).toBe("/grants/x");
-    db.prisma.authorizationRequest.findUnique.mockResolvedValue({ handle: "s", flowType: "self_login", redirectUri: "urn:mcp-auth:self-login", state: "", expiresAt: future });
+    db.prisma.authorizationRequest.findFirst.mockResolvedValue({ handle: "s", flowType: "self_login", redirectUri: "urn:mcp-auth:self-login", state: "", expiresAt: future });
     const b = await withCsrfBound("/auth/login", "s");
     expect((await post(b.jar, { username: "a", password: "b", flow: "s", csrf_token: b.csrf })).headers.get("location")).toBe("/grants");
     for (const evil of ["https://evil.example.test/", "//evil.example.test", "/\\evil.example.test"]) {
-      db.prisma.authorizationRequest.findUnique.mockResolvedValue({ handle: "s", flowType: "self_login", redirectUri: "urn:mcp-auth:self-login", state: evil, expiresAt: future });
+      db.prisma.authorizationRequest.findFirst.mockResolvedValue({ handle: "s", flowType: "self_login", redirectUri: "urn:mcp-auth:self-login", state: evil, expiresAt: future });
       const c = await withCsrfBound("/auth/login", "s");
       expect((await post(c.jar, { username: "a", password: "b", flow: "s", csrf_token: c.csrf })).headers.get("location")).toBe("/grants");
     }
   });
 
   it("M3: an oauth flow whose redirectUri is the self-login sentinel goes to consent, never to its state", async () => {
-    db.prisma.authorizationRequest.findUnique.mockResolvedValue({ handle: "s", flowType: "oauth", redirectUri: "urn:mcp-auth:self-login", state: "https://evil.example.test/", expiresAt: new Date(Date.now() + 60_000) });
+    db.prisma.authorizationRequest.findFirst.mockResolvedValue({ handle: "s", flowType: "oauth", redirectUri: "urn:mcp-auth:self-login", state: "https://evil.example.test/", expiresAt: new Date(Date.now() + 60_000) });
     const a = await withCsrfBound("/auth/login", "s");
     expect((await post(a.jar, { username: "a", password: "b", flow: "s", csrf_token: a.csrf })).headers.get("location")).toBe("/oauth/consent?flow=s");
   });
@@ -362,11 +362,11 @@ describe("POST /auth/login", () => {
   });
 
   it("P0 an expired or unknown flow still logs in but goes to /auth/account without touching the row", async () => {
-    db.prisma.authorizationRequest.findUnique.mockResolvedValueOnce({ handle: "e", flowType: "oauth", redirectUri: "https://c.example.test/cb", expiresAt: new Date(Date.now() - 1) });
+    db.prisma.authorizationRequest.findFirst.mockResolvedValueOnce({ handle: "e", flowType: "oauth", redirectUri: "https://c.example.test/cb", expiresAt: new Date(Date.now() - 1) });
     const a = await withCsrfBound("/auth/login", "e");
     const expired = await post(a.jar, { username: "a", password: "b", flow: "e", csrf_token: a.csrf });
     expect(expired.headers.get("location")).toBe("/auth/account");
-    db.prisma.authorizationRequest.findUnique.mockResolvedValueOnce(null);
+    db.prisma.authorizationRequest.findFirst.mockResolvedValueOnce(null);
     const b = await withCsrfBound("/auth/login", "nope");
     const unknown = await post(b.jar, { username: "a", password: "b", flow: "nope", csrf_token: b.csrf });
     expect(unknown.headers.get("location")).toBe("/auth/account");

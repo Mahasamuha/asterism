@@ -1,8 +1,8 @@
 import { renderErrorPage } from "./flow-browser.js";
 import { randomBytes } from "node:crypto";
 import { Router, Request, Response } from "express";
-import { prisma } from "../db.js";
-import { setFlowRef } from "../request-context.js";
+import { createFlowRow } from "./flow-rows.js";
+import { CODE_CHALLENGE_PATTERN } from "./pkce.js";
 import { config } from "../config.js";
 import { createLogger } from "../logger.js";
 import { hasAmbiguousRedirectForm, hasReservedRedirectPrefix, isRegisteredRedirectUri, resolveClient } from "../clients/cimd.js";
@@ -18,7 +18,6 @@ export const authorizeRouter: Router = Router();
 
 const AUTHORIZATION_REQUEST_TTL_MS = 10 * 60 * 1000;
 const MAX_STATE_LENGTH = 512;
-export const CODE_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43,128}$/;
 
 function singleQueryValue(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
@@ -171,25 +170,21 @@ authorizeRouter.get("/oauth/authorize", async (req: Request, res: Response) => {
   // not ride an existing upstream session (silent SSO).
   const fresh = requestsFreshSignIn(resourceServer, requestedScopes);
   const handle = randomBytes(24).toString("hex");
-  const created = await prisma.authorizationRequest.create({
-    select: { flowRef: true },
-    data: {
-      handle,
-      flowType: "oauth",
-      clientId,
-      resource,
-      scopes: requestedScopes,
-      redirectUri,
-      state,
-      codeChallenge,
-      codeChallengeMethod,
-      requireFreshLogin: fresh,
-      expiresAt: new Date(Date.now() + AUTHORIZATION_REQUEST_TTL_MS),
-    },
+  await createFlowRow({
+    handle,
+    flowType: "oauth",
+    clientId,
+    resource,
+    scopes: requestedScopes,
+    redirectUri,
+    state,
+    codeChallenge,
+    codeChallengeMethod,
+    requireFreshLogin: fresh,
+    expiresAt: new Date(Date.now() + AUTHORIZATION_REQUEST_TTL_MS),
   });
   // Bind the flow to this browser: later steps (login, callback, consent) must
   // present the same cookie.
-  setFlowRef(created.flowRef);
   bindFlow(req, res, handle);
 
   // Dispatch to the identity provider. OIDC is the default (§6); local

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { Router, Request, Response, NextFunction } from "express";
 import { prisma } from "../db.js";
 import { createLogger } from "../logger.js";
@@ -14,11 +14,10 @@ import { recheckUpstream } from "../identity/upstream-refresh.js";
 import { grantClaimNames } from "../identity/released-claims.js";
 import { isUserActive } from "../identity/user-status.js";
 import { isRegisteredResource } from "../resource-registry.js";
+import { sha256Hex } from "../crypto/hash.js";
+import { CODE_VERIFIER_PATTERN, s256Challenge } from "./pkce.js";
 
 const log = createLogger("token");
-
-// RFC 7636 §4.1 code_verifier: 43-128 unreserved characters.
-export const CODE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
 
 export const tokenRouter: Router = Router();
 
@@ -101,7 +100,7 @@ async function handleAuthorizationCodeGrant(body: Record<string, unknown>, res: 
     return;
   }
 
-  const codeHash = createHash("sha256").update(code).digest("hex");
+  const codeHash = sha256Hex(code);
   const entry = await prisma.authCode.findUnique({ where: { codeHash } });
 
   if (!entry) {
@@ -147,7 +146,7 @@ async function handleAuthorizationCodeGrant(body: Record<string, unknown>, res: 
     reject("Unsupported code_challenge_method");
     return;
   }
-  const challenge = createHash("sha256").update(code_verifier).digest("base64url");
+  const challenge = s256Challenge(code_verifier);
   if (challenge !== entry.codeChallenge) {
     reject("code_verifier mismatch");
     return;
@@ -258,7 +257,7 @@ async function handleRefreshTokenGrant(body: Record<string, unknown>, res: Respo
     return;
   }
 
-  const tokenHash = createHash("sha256").update(refresh_token).digest("hex");
+  const tokenHash = sha256Hex(refresh_token);
   const entry = await prisma.refreshToken.findUnique({ where: { tokenHash } });
 
   if (!entry) {
@@ -361,7 +360,7 @@ async function handleRefreshTokenGrant(body: Record<string, unknown>, res: Respo
   // is treated exactly like an ordinary reuse, including chain revocation,
   // which runs after (outside) the transaction so it isn't rolled back.
   const newToken = randomBytes(32).toString("hex");
-  const newTokenHash = createHash("sha256").update(newToken).digest("hex");
+  const newTokenHash = sha256Hex(newToken);
   const rotated = await prisma.$transaction(async (tx) => {
     const claim = await tx.refreshToken.updateMany({
       where: { tokenHash, rotatedTo: null, revokedAt: null },
@@ -412,7 +411,7 @@ async function handleDeviceCodeGrant(body: Record<string, unknown>, res: Respons
     return;
   }
 
-  const deviceCodeHash = createHash("sha256").update(device_code).digest("hex");
+  const deviceCodeHash = sha256Hex(device_code);
   const entry = await prisma.deviceCode.findUnique({ where: { deviceCodeHash } });
 
   if (!entry) {

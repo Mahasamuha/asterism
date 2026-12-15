@@ -1,6 +1,6 @@
 import * as client from "openid-client";
 import { prisma } from "../db.js";
-import { setFlowRef } from "../request-context.js";
+import { findFlowRow } from "../oauth/flow-rows.js";
 import { config } from "../config.js";
 import { createLogger } from "../logger.js";
 import { Prisma } from "../generated/prisma/client.js";
@@ -154,11 +154,8 @@ export async function handleUpstreamCallback(
   const returnedState = currentUrl.searchParams.get("state");
   if (!returnedState) throw new Error("Missing state parameter");
 
-  const authRequest = await prisma.authorizationRequest.findFirst({
-    where: { upstreamState: returnedState },
-  });
+  const authRequest = await findFlowRow({ upstreamState: returnedState });
   if (!authRequest) throw new Error("Unknown or expired authorization request");
-  setFlowRef(authRequest.flowRef);
   if (authRequest.expiresAt < new Date()) throw new Error("Authorization request expired");
   if (!authRequest.upstreamNonce || !authRequest.upstreamVerifier) {
     throw new Error("Authorization request was not started via startUpstreamAuth");

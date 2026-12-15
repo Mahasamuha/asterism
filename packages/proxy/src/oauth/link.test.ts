@@ -4,19 +4,26 @@ import { Router } from "express";
 import { RESOURCE, REDIRECT_URI, createPrismaMock, fakeResourceRegistry, getPath, postForm, startRouterApp, type RouterApp } from "../test-helpers/oauth-harness.js";
 import { cookieClient, csrfFrom, type CookieClient } from "../test-helpers/http.js";
 import { bindBrowser, bindRouter } from "../test-helpers/fix-f-bind.js";
+import { metaRefreshUrl } from "../test-helpers/link-redirect.js";
 
 vi.mock("../db.js", async () => ({ prisma: (await import("../test-helpers/oauth-harness.js")).createPrismaMock() }));
 vi.mock("../metrics.js", () => ({ incrementCounter: vi.fn() }));
 
-// Link state is stubbed as "state.<sub>.<aud>.<jti>"; the real signing is covered in signing-keys.test.ts.
+// Link state is stubbed as "state.<sub>.<resource>.<jti>"; the real signing is covered in signing-keys.test.ts.
 vi.mock("../crypto/signing-keys.js", () => ({
-  signLinkState: vi.fn(async (c: { sub: string; aud: string; jti: string }) => `state.${c.sub}.${c.aud}.${c.jti}`),
+  signLinkState: vi.fn(async (c: { sub: string; resource: string; jti: string; ttlMs: number }) => `state.${c.sub}.${c.resource}.${c.jti}`),
   verifyOwnLinkState: vi.fn(async (state: string) => {
     const m = /^state\.([^.]+)\.(.+)\.([^.]+)$/.exec(state);
     if (!m) throw new Error("invalid");
-    return { sub: m[1], aud: m[2], jti: m[3] };
+    return { sub: m[1], resource: m[2], jti: m[3] };
   }),
 }));
+
+// Real cookies, but with the max age bindFlow is given observable.
+vi.mock("../identity/flow-binding.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../identity/flow-binding.js")>();
+  return { ...actual, bindFlow: vi.fn(actual.bindFlow) };
+});
 
 // One server whose link settings the tests change.
 const linkSettings: { linkUrl: string | null; linkPolicy: "required" | "optional" } = { linkUrl: "https://backend.example.test/link?tenant=a", linkPolicy: "required" };
@@ -27,12 +34,16 @@ vi.mock("../resource-registry.js", async () => {
 
 import { prisma } from "../db.js";
 import { incrementCounter } from "../metrics.js";
-import { createLinkRouter, beginLink, LINK_STATE_TTL_MS } from "./link.js";
+import { signLinkState } from "../crypto/signing-keys.js";
+import { bindFlow } from "../identity/flow-binding.js";
+import { createLinkRouter, beginLink, hasLinkUrl, LINK_STATE_TTL_MS } from "./link.js";
 import { logger } from "../logger.js";
 
 const db = prisma as unknown as ReturnType<typeof createPrismaMock>;
 const m = (model: string, method: string) => db[model]![method]!;
 const counter = vi.mocked(incrementCounter);
+const signSpy = vi.mocked(signLinkState);
+const bindSpy = vi.mocked(bindFlow);
 void fakeResourceRegistry;
 
 const complete = vi.fn(async (res: { status: (n: number) => { send: (s: string) => void } }) => { res.status(200).send("completed"); });
@@ -56,11 +67,13 @@ afterAll(() => app.close());
 /** The flow row the mocked table holds; the link nonce on it is what updateMany sets. */
 let row_: Record<string, unknown>;
 const NONCE = "nonce-1";
-const stateFor = (over: { sub?: string; aud?: string; jti?: string } = {}) => `state.${over.sub ?? "u1"}.${over.aud ?? RESOURCE}.${over.jti ?? NONCE}`;
+const stateFor = (over: { sub?: string; resource?: string; jti?: string } = {}) => `state.${over.sub ?? "u1"}.${over.resource ?? RESOURCE}.${over.jti ?? NONCE}`;
 
 beforeEach(() => {
   db.reset();
   counter.mockClear();
+  signSpy.mockClear();
+  bindSpy.mockClear();
   complete.mockClear();
   deny.mockClear();
   linkSettings.linkUrl = "https://backend.example.test/link?tenant=a";
@@ -69,8 +82,8 @@ beforeEach(() => {
     handle: "secret-handle-h1", flowRef: "ref1", clientId: "https://client.example.test/client.json", resource: RESOURCE, scopes: ["read"], redirectUri: REDIRECT_URI,
     state: "st", flowType: "oauth", subject: "u1", requireFreshLogin: false, approvedAt: new Date(), linkNonce: NONCE, expiresAt: new Date(Date.now() + 60_000), createdAt: new Date(),
   };
-  m("authorizationRequest", "findFirst").mockImplementation(async ({ where }: { where: { linkNonce: string } }) => (row_["linkNonce"] === where.linkNonce ? row_ : null));
-  m("authorizationRequest", "findUnique").mockImplementation(async ({ where }: { where: { handle?: string; linkCodeHash?: string } }) => {
+  m("authorizationRequest", "findFirst").mockImplementation(async ({ where }: { where: { handle?: string; linkNonce?: string; linkCodeHash?: string } }) => {
+    if (where.linkNonce !== undefined) return row_["linkNonce"] === where.linkNonce ? row_ : null;
     if (where.linkCodeHash !== undefined) return row_["linkCodeHash"] === where.linkCodeHash ? { ...row_ } : null; // a copy, as a real read returns
     return row_;
   });
@@ -85,6 +98,7 @@ beforeEach(() => {
   m("user", "findFirst").mockResolvedValue({ id: "u1" });
 });
 
+const expiresAt_ = (row: Record<string, unknown>) => (row["expiresAt"] as Date).getTime();
 const FLOW = "secret-handle-h1";
 async function bound(userId = "u1"): Promise<CookieClient> {
   const c = cookieClient();
@@ -94,18 +108,34 @@ async function bound(userId = "u1"): Promise<CookieClient> {
 const ret = (client: CookieClient, query: Record<string, string>) => getPath(app.baseUrl, `/oauth/link/return?${new URLSearchParams(query).toString()}`, client.fetch);
 
 describe("beginLink", () => {
-  it("appends the state to linkUrl, keeps its query, and sets the nonce and approvedAt", async () => {
+  it("renders the no-store link-redirect page: meta refresh and Continue link to linkUrl with the state, its query kept, and sets the nonce and approvedAt", async () => {
     row_["approvedAt"] = null;
     row_["linkNonce"] = null;
     const r = await getPath(app.baseUrl, "/__test/begin");
-    expect(r.status).toBe(302);
-    const loc = new URL(r.headers.get("location")!);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("location")).toBeNull();
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    expect(r.text).toContain("Continuing to Test MCP to link your account");
+    const target = metaRefreshUrl(r.text);
+    expect(r.text).toContain(`<a class="button" href="${target.replaceAll("&", "&amp;")}">Continue</a>`);
+    const loc = new URL(target);
     expect(loc.origin + loc.pathname).toBe("https://backend.example.test/link");
     expect(loc.searchParams.get("tenant")).toBe("a");
     const state = loc.searchParams.get("state")!;
     const jti = state.split(".").pop()!;
     expect(row_["linkNonce"]).toBe(jti);
     expect(row_["approvedAt"]).toBeInstanceOf(Date);
+    expect(signSpy).toHaveBeenCalledTimes(1);
+    const signed = signSpy.mock.calls[0]![0];
+    expect(signed).toEqual({ sub: "u1", resource: RESOURCE, jti: row_["linkNonce"], ttlMs: expect.any(Number) });
+    expect(signed.ttlMs).toBeGreaterThan(LINK_STATE_TTL_MS - 5_000);
+    expect(signed.ttlMs).toBeLessThanOrEqual(LINK_STATE_TTL_MS);
+    expect(m("authorizationRequest", "updateMany")).toHaveBeenCalledWith({
+      where: { handle: FLOW, expiresAt: { gt: expect.any(Date) } },
+      data: expect.objectContaining({ linkNonce: jti }),
+    });
+    const bindMaxAge = bindSpy.mock.calls[0]![3]!;
+    expect(Math.abs(bindMaxAge - (expiresAt_(row_) - Date.now()))).toBeLessThan(2_000);
     const expiresAt = (row_["expiresAt"] as Date).getTime();
     expect(expiresAt).toBeGreaterThan(Date.now() + LINK_STATE_TTL_MS - 5_000);
     expect(expiresAt).toBeLessThanOrEqual(Date.now() + LINK_STATE_TTL_MS);
@@ -117,8 +147,10 @@ describe("beginLink", () => {
     const deviceExpiry = new Date(Date.now() + 90_000);
     m("deviceCode", "findFirst").mockResolvedValue({ expiresAt: deviceExpiry });
     const r = await getPath(app.baseUrl, "/__test/begin");
-    expect(r.status).toBe(302);
+    expect(r.status).toBe(200);
     expect(row_["expiresAt"]).toEqual(deviceExpiry);
+    expect(Math.abs(signSpy.mock.calls[0]![0].ttlMs - 90_000)).toBeLessThan(5_000);
+    expect(Math.abs(bindSpy.mock.calls[0]![3]! - 90_000)).toBeLessThan(2_000);
   });
 
   it("errors, updates nothing and does not redirect when the request is past its 60 minute life", async () => {
@@ -164,6 +196,7 @@ describe("beginLink", () => {
     row_["createdAt"] = createdAt;
     await getPath(app.baseUrl, "/__test/begin");
     expect(row_["expiresAt"]).toEqual(new Date(createdAt.getTime() + 60 * 60_000));
+    expect(Math.abs(signSpy.mock.calls[0]![0].ttlMs - 300_000)).toBeLessThan(5_000);
   });
 
   it("renders the request-used error when no row is updated", async () => {
@@ -173,11 +206,10 @@ describe("beginLink", () => {
     expect(r.text).toContain("already been used or has expired");
   });
 
-  it("errors when the server has no link URL", async () => {
-    linkSettings.linkUrl = null;
-    const r = await getPath(app.baseUrl, "/__test/begin");
-    expect(r.status).toBe(400);
-    expect(m("authorizationRequest", "updateMany")).not.toHaveBeenCalled();
+  it("hasLinkUrl narrows on a non-empty linkUrl only", () => {
+    expect(hasLinkUrl({ linkUrl: "https://backend.example.test/link" } as never)).toBe(true);
+    expect(hasLinkUrl({ linkUrl: null } as never)).toBe(false);
+    expect(hasLinkUrl({ linkUrl: "" } as never)).toBe(false);
   });
 });
 
@@ -201,7 +233,7 @@ describe("GET /oauth/link/return", () => {
 
   it.each([
     ["subject", { sub: "u2" }],
-    ["audience", { aud: "https://other.example.test" }],
+    ["resource", { resource: "https://other.example.test" }],
   ])("rejects a state whose %s differs from the flow", async (_n, over) => {
     const r = await ret(await bound(), { state: stateFor(over), outcome: "linked" });
     expect(r.status).toBe(400);
@@ -276,10 +308,24 @@ describe("GET /oauth/link/return", () => {
     expect(optional.text).toContain("/oauth/link/continue");
   });
 
-  it("widens form-action to the link URL and the client redirect", async () => {
+  it("widens form-action to the client redirect only, never the link URL", async () => {
     const r = await ret(await bound(), { state: stateFor(), outcome: "error" });
     const csp = r.headers.get("content-security-policy")!;
-    expect(csp).toContain("form-action 'self' https://backend.example.test https://client.example.test;");
+    expect(csp).toContain("form-action 'self' https://client.example.test;");
+    expect(csp).not.toContain("backend.example.test");
+  });
+
+  it("leaves form-action alone for a device flow", async () => {
+    row_["flowType"] = "device";
+    row_["state"] = "ABCD2345";
+    const r = await ret(await bound(), { state: stateFor(), outcome: "error" });
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-security-policy")).toBeNull();
+  });
+
+  it("claims the nonce with exactly the handle and the nonce", async () => {
+    await ret(await bound(), { state: stateFor(), outcome: "linked" });
+    expect(m("authorizationRequest", "updateMany")).toHaveBeenCalledWith({ where: { handle: FLOW, linkNonce: NONCE }, data: { linkNonce: null } });
   });
 
   it("carries the flow handle in a hidden field for the POSTs", async () => {
@@ -377,11 +423,12 @@ describe("interstitial POSTs", () => {
     expect(counter).toHaveBeenCalledWith("link_total", { outcome: "continued" });
   });
 
-  it("retry issues a new nonce and redirects to the link URL with a fresh state", async () => {
+  it("retry issues a new nonce and answers with the redirect page to the link URL with a fresh state", async () => {
     const { client, csrf } = await atInterstitial();
     const r = await post(client, "retry", { csrf_token: csrf });
-    expect(r.status).toBe(302);
-    const loc = new URL(r.headers.get("location")!);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    const loc = new URL(metaRefreshUrl(r.text));
     expect(loc.origin).toBe("https://backend.example.test");
     const jti = loc.searchParams.get("state")!.split(".").pop()!;
     expect(jti).not.toBe(NONCE);
@@ -444,7 +491,7 @@ describe("interstitial POSTs", () => {
     m("deviceCode", "findFirst").mockResolvedValue({ expiresAt: deviceExpiry });
     const { client, csrf } = await atInterstitial();
     const r = await post(client, "retry", { csrf_token: csrf });
-    expect(r.status).toBe(302);
+    expect(r.status).toBe(200);
     expect(row_["expiresAt"]).toEqual(deviceExpiry);
   });
 });
@@ -461,6 +508,10 @@ describe("GET /oauth/link/confirm", () => {
 
   it("stores the code's hash, the challenge and a 2 minute expiry, and redirects to the link URL with the code and no state", async () => {
     const r = await confirm(await bound());
+    expect(m("authorizationRequest", "updateMany")).toHaveBeenCalledWith({
+      where: { handle: FLOW, linkNonce: NONCE, expiresAt: { gt: expect.any(Date) } },
+      data: expect.objectContaining({ linkCodeChallenge: challengeOf(verifier) }),
+    });
     expect(r.status).toBe(302);
     const loc = new URL(r.headers.get("location")!);
     expect(loc.origin + loc.pathname).toBe("https://backend.example.test/link");
@@ -517,7 +568,7 @@ describe("GET /oauth/link/confirm", () => {
 
   it.each([
     ["subject", { sub: "u2" }],
-    ["audience", { aud: "https://other.example.test" }],
+    ["resource", { resource: "https://other.example.test" }],
   ])("rejects a state whose %s differs from the flow", async (_n, over) => {
     const r = await confirm(await bound(), { state: stateFor(over) });
     expect(r.status).toBe(400);
@@ -569,10 +620,10 @@ describe("POST /oauth/link/redeem", () => {
     expect(r.json).toEqual({ error: "invalid_grant" });
   };
 
-  it("returns sub, aud and jti uncached, and burns the code", async () => {
+  it("returns sub, resource and jti uncached, and burns the code", async () => {
     const r = await redeem({ code: CODE, code_verifier: verifier });
     expect(r.status).toBe(200);
-    expect(r.json).toEqual({ sub: "u1", aud: RESOURCE, jti: NONCE });
+    expect(r.json).toEqual({ sub: "u1", resource: RESOURCE, jti: NONCE });
     expect(r.headers.get("cache-control")).toBe("no-store");
     expect(row_["linkCodeHash"]).toBeNull();
     expect(row_["linkCodeChallenge"]).toBeNull();
@@ -601,13 +652,18 @@ describe("POST /oauth/link/redeem", () => {
     invalidGrant(await redeem({ code: "d".repeat(64), code_verifier: verifier }));
   });
 
+  it("no code fails", async () => {
+    invalidGrant(await redeem({ code_verifier: "x".repeat(43) }));
+    expect(row_["linkCodeHash"]).toBe(sha(CODE));
+  });
+
   it.each([
-    ["no code", { code_verifier: "x".repeat(43) }],
     ["no verifier", { code: CODE }],
     ["a malformed verifier", { code: CODE, code_verifier: "short" }],
-  ])("%s fails without touching the code", async (_n, fields) => {
+  ])("%s fails and burns the code, so the correct verifier fails after it", async (_n, fields) => {
     invalidGrant(await redeem(fields));
-    expect(row_["linkCodeHash"]).toBe(sha(CODE));
+    expect(row_["linkCodeHash"]).toBeNull();
+    invalidGrant(await redeem({ code: CODE, code_verifier: verifier }));
   });
 
   it.each([

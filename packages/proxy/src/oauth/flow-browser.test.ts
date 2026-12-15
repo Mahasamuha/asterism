@@ -8,7 +8,7 @@ vi.mock("../db.js", async () => ({ prisma: (await import("../test-helpers/oauth-
 
 import { prisma } from "../db.js";
 import { currentRequestContext, runWithRequestContext } from "../request-context.js";
-import { isDeviceFlow, loadFlow, loadFlowByNonce, requireFlowBrowser } from "./flow-browser.js";
+import { clientFormTargets, isDeviceFlow, loadFlow, loadFlowByNonce, requireFlowBrowser } from "./flow-browser.js";
 
 const db = prisma as unknown as ReturnType<typeof createPrismaMock>;
 const m = (model: string, method: string) => db[model]![method]!;
@@ -32,7 +32,7 @@ afterAll(() => app.close());
 
 beforeEach(() => {
   db.reset();
-  m("authorizationRequest", "findUnique").mockResolvedValue(row());
+  m("authorizationRequest", "findFirst").mockResolvedValue(row());
   m("user", "findFirst").mockResolvedValue({ id: "u1" });
 });
 
@@ -43,7 +43,7 @@ describe("loadFlow", () => {
     ["no subject yet", row({ subject: null })],
     ["a self-login row", row({ flowType: "self_login" })],
   ])("rejects %s", async (_n, found) => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(found);
+    m("authorizationRequest", "findFirst").mockResolvedValue(found);
     expect((await getPath(app.baseUrl, "/__test/guard")).status).toBe(404);
   });
 });
@@ -75,7 +75,7 @@ describe("flow reference", () => {
   });
 
   it("loadFlow records it even for a flow that is not usable", async () => {
-    m("authorizationRequest", "findUnique").mockResolvedValue(row({ expiresAt: new Date(Date.now() - 1) }));
+    m("authorizationRequest", "findFirst").mockResolvedValue(row({ expiresAt: new Date(Date.now() - 1) }));
     await runWithRequestContext({ requestId: "r1" }, async () => {
       expect(await loadFlow("h1")).toBeNull();
       expect(currentRequestContext()?.flowRef).toBe("ref-1");
@@ -104,5 +104,12 @@ describe("isDeviceFlow", () => {
   it("is true only for the device flow type", () => {
     expect(isDeviceFlow({ flowType: "device" })).toBe(true);
     expect(isDeviceFlow({ flowType: "oauth" })).toBe(false);
+  });
+});
+
+describe("clientFormTargets", () => {
+  it("is the redirect_uri for a browser flow and nothing for a device flow", () => {
+    expect(clientFormTargets({ flowType: "oauth", redirectUri: "https://client.example.test/cb" })).toEqual(["https://client.example.test/cb"]);
+    expect(clientFormTargets({ flowType: "device", redirectUri: "urn:sentinel" })).toEqual([]);
   });
 });

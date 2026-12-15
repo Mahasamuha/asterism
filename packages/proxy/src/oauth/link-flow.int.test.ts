@@ -6,6 +6,7 @@ import { GRANT_TYPE_DEVICE, REDIRECT_URI, RESOURCE, getPath, postForm, startRout
 import { TEST_ISSUER_URL } from "../test-helpers/env.js";
 import { cookieClient, csrfFrom, type CookieClient } from "../test-helpers/http.js";
 import { bindBrowser, bindRouter } from "../test-helpers/fix-f-bind.js";
+import { metaRefreshUrl } from "../test-helpers/link-redirect.js";
 import { disconnectDb, truncateAll } from "../test-helpers/db.js";
 import { pkce, seedClient, seedDeniedClient, seedDeviceCode, seedResourceServer, seedUser } from "../test-helpers/seed.js";
 
@@ -112,12 +113,14 @@ async function approved(opts: { device?: { userCode: string } } = {}): Promise<S
   await bindBrowser(app.baseUrl, browser, handle, user.id);
   const page = await getPath(app.baseUrl, `/oauth/consent?flow=${handle}`, browser.fetch);
   expect(page.status).toBe(200);
-  const csp = page.headers.get("content-security-policy")!;
-  expect(csp).toContain("https://backend.example.test");
+  // Only the client's redirect_uri: the link step is a meta-refresh page, not a form redirect.
+  expect(page.headers.get("content-security-policy")).toContain("form-action 'self' https://client.example.test;");
+  expect(page.headers.get("content-security-policy")).not.toContain("backend.example.test");
   const csrfToken = csrfFrom(page.text);
   const post = await postForm(app.baseUrl, "/oauth/consent", { flow: handle, action: "approve", csrf_token: csrfToken }, browser.fetch);
-  expect(post.status).toBe(302);
-  const linkLocation = new URL(post.headers.get("location")!);
+  expect(post.status).toBe(200);
+  expect(post.headers.get("cache-control")).toBe("no-store");
+  const linkLocation = new URL(metaRefreshUrl(post.text));
   expect(linkLocation.origin + linkLocation.pathname).toBe("https://backend.example.test/link");
   return { browser, handle, clientId: client.clientId, userId: user.id, verifier: pair.verifier, linkLocation, state: linkLocation.searchParams.get("state")!, csrfToken, approve: post };
 }
@@ -185,8 +188,9 @@ describe("browser flow", () => {
     const page = await returnFromLink(s, s.state, "cancelled");
     expect(page.status).toBe(200);
     expect(page.text).toContain("You cancelled linking.");
-    // The interstitial's CSP names the link URL and the client's redirect_uri.
-    expect(page.headers.get("content-security-policy")).toContain("form-action 'self' https://backend.example.test https://client.example.test;");
+    // The interstitial's CSP names only the client's redirect_uri (retry is a meta-refresh page).
+    expect(page.headers.get("content-security-policy")).toContain("form-action 'self' https://client.example.test;");
+    expect(page.headers.get("content-security-policy")).not.toContain("backend.example.test");
     const r = await interstitialPost(s, "cancel", page);
     expect(r.status).toBe(302);
     const url = new URL(r.headers.get("location")!);
@@ -222,8 +226,8 @@ describe("browser flow", () => {
     const s = await approved();
     const page = await returnFromLink(s, s.state, "error");
     const retry = await interstitialPost(s, "retry", page);
-    expect(retry.status).toBe(302);
-    const next = new URL(retry.headers.get("location")!).searchParams.get("state")!;
+    expect(retry.status).toBe(200);
+    const next = new URL(metaRefreshUrl(retry.text)).searchParams.get("state")!;
     expect(next).not.toBe(s.state);
     const stale = await returnFromLink(s, s.state, "linked");
     expect(stale.status).toBe(400);
@@ -291,12 +295,13 @@ describe("device flow", () => {
     await bindBrowser(app.baseUrl, browser, handle, user.id);
     const page = await getPath(app.baseUrl, `/oauth/consent?flow=${handle}`, browser.fetch);
     expect(page.status).toBe(200);
-    // Device mode: only the link URL's origin is added to form-action.
-    expect(page.headers.get("content-security-policy")).toContain("form-action 'self' https://backend.example.test;");
+    // Device mode: nothing is added to form-action.
+    expect(page.headers.get("content-security-policy")).toBeNull();
     const post = await postForm(app.baseUrl, "/oauth/consent", { flow: handle, action: "approve", csrf_token: csrfFrom(page.text) }, browser.fetch);
-    expect(post.status).toBe(302);
-    const state = new URL(post.headers.get("location")!).searchParams.get("state")!;
-    const s: Started = { browser, handle, clientId: client.clientId, userId: user.id, verifier: "", linkLocation: new URL(post.headers.get("location")!), state, csrfToken: "", approve: post };
+    expect(post.status).toBe(200);
+    const linkLocation = new URL(metaRefreshUrl(post.text));
+    const state = linkLocation.searchParams.get("state")!;
+    const s: Started = { browser, handle, clientId: client.clientId, userId: user.id, verifier: "", linkLocation, state, csrfToken: "", approve: post };
     return { s, deviceCode };
   }
 
@@ -321,7 +326,7 @@ describe("device flow", () => {
     const { s, deviceCode } = await startDevice();
     const page = await returnFromLink(s, s.state, "cancelled");
     expect(page.status).toBe(200);
-    expect(page.headers.get("content-security-policy")).toContain("form-action 'self' https://backend.example.test;");
+    expect(page.headers.get("content-security-policy")).toBeNull();
     const r = await interstitialPost(s, "cancel", page);
     expect(r.status).toBe(200);
     await prisma.deviceCode.updateMany({ data: { lastPolledAt: new Date(0) } });
@@ -505,14 +510,14 @@ describe("link code misuse", () => {
     expect(right.json["error"]).toBe("invalid_grant");
   });
 
-  it("redeems once: sub, aud and jti on the first call, invalid_grant on the second", async () => {
+  it("redeems once: sub, resource and jti on the first call, invalid_grant on the second", async () => {
     const s = await approved();
     const pair = pkce();
     const code = await confirmDirect(s, pair);
     const row = await prisma.authorizationRequest.findUniqueOrThrow({ where: { handle: s.handle } });
     const first = await redeemLink(code, pair.verifier);
     expect(first.status).toBe(200);
-    expect(first.json).toEqual({ sub: s.userId, aud: RESOURCE, jti: row.linkNonce });
+    expect(first.json).toEqual({ sub: s.userId, resource: RESOURCE, jti: row.linkNonce });
     const second = await redeemLink(code, pair.verifier);
     expect(second.status).toBe(400);
     expect(second.json["error"]).toBe("invalid_grant");
@@ -620,7 +625,7 @@ describe("consent replay and the flow cookie", () => {
     const s = await approved();
     const page = await returnFromLink(s, s.state, "error");
     const retry = await interstitialPost(s, "retry", page);
-    expect(retry.status).toBe(302);
+    expect(retry.status).toBe(200);
     const row = await prisma.authorizationRequest.findUniqueOrThrow({ where: { handle: s.handle } });
     expect(maxAgeOf(retry.headers)).toBeGreaterThanOrEqual(Math.floor((row.expiresAt.getTime() - Date.now()) / 1000) - 2);
   });

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "../crypto/hash.js";
 import { Request, Response } from "express";
 import { readSignedCookie, setSignedCookie } from "../cookies.js";
 
@@ -20,7 +20,7 @@ const FLOW_BINDING_TTL_MS = 10 * 60 * 1000;
 const MAX_BOUND_FLOWS = 8;
 
 function hashHandle(handle: string): string {
-  return createHash("sha256").update(handle).digest("hex").slice(0, 32);
+  return sha256Hex(handle).slice(0, 32);
 }
 
 function boundHashes(req: Request): string[] {

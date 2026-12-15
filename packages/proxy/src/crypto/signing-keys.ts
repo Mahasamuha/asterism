@@ -218,26 +218,30 @@ export class LinkStateVerificationError extends Error {
 
 export interface LinkState {
   sub: string;
-  aud: string;
+  resource: string;
   jti: string;
 }
 
 /** Signs the `state` handed to a resource server's link URL. `sub` is the user,
- * `aud` the resource identifier, `jti` the nonce stored on the flow. */
-export async function signLinkState(claims: { sub: string; aud: string; jti: string; ttlMs: number }): Promise<string> {
-  const { sub, aud, jti, ttlMs } = claims;
-  return signJwt({ iss: config.issuerUrl, sub, aud, jti }, `${Math.ceil(ttlMs / 1000)}s`, LINK_STATE_TYP);
+ * `resource` the resource identifier, `jti` the nonce stored on the flow. The
+ * resource is a private claim and the state deliberately has no `aud`, so a
+ * module whose JWT check ignores `typ` still rejects a leaked state when it
+ * verifies an audience. */
+export async function signLinkState(claims: { sub: string; resource: string; jti: string; ttlMs: number }): Promise<string> {
+  const { sub, resource, jti, ttlMs } = claims;
+  return signJwt({ iss: config.issuerUrl, sub, resource, jti }, `${Math.ceil(ttlMs / 1000)}s`, LINK_STATE_TYP);
 }
 
 /** Verifies a link state this proxy signed. */
 export async function verifyOwnLinkState(state: string): Promise<LinkState> {
   try {
     const payload = await verifyOwnJwt(state, LINK_STATE_TYP);
-    const { sub, jti, aud } = payload;
+    const { sub, jti, resource } = payload;
     if (!nonEmptyString(sub)) throw new LinkStateVerificationError("sub is missing");
     if (!nonEmptyString(jti)) throw new LinkStateVerificationError("jti is missing");
-    if (!nonEmptyString(aud)) throw new LinkStateVerificationError("aud must be a single string");
-    return { sub, aud, jti };
+    if (!nonEmptyString(resource)) throw new LinkStateVerificationError("resource must be a non-empty string");
+    if ("aud" in payload) throw new LinkStateVerificationError("aud must be absent");
+    return { sub, resource, jti };
   } catch (err) {
     if (err instanceof LinkStateVerificationError) throw err;
     throw new LinkStateVerificationError(err instanceof Error ? err.message : "verification failed");
