@@ -120,6 +120,7 @@ Further reading:
 - [docs/token-exchange.md](docs/token-exchange.md): on-behalf-of token exchange for proxying MCP servers (actors, policies, the actor contract).
 - [docs/link-hook.md](docs/link-hook.md): account linking during Connect (the `link_url` contract for modules, operator approval and policy, logs and request references).
 - [docs/testing.md](docs/testing.md): running the test suite.
+- [asterism-verify docs site](https://mahasamuha.github.io/asterism-proxy/): guide and API reference for `@mahasamuha/asterism-verify` (source in `apps/docs`).
 
 ## Development
 

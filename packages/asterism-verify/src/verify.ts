@@ -2,10 +2,15 @@ import { importJWK, jwtVerify, decodeProtectedHeader, errors as joseErrors, type
 import { JwksCache } from "./jwks-cache.js";
 import { createLinkHelper, type LinkHelper } from "./link.js";
 
+/** Configuration for `createVerifier` and the Express helpers. */
 export interface VerifierConfig {
+  /** The asterism proxy's issuer URL (its `ISSUER_URL`). Tokens must carry exactly this `iss`. */
   issuer: string;
-  audience: string; // this server's identifier — exactly one
-  jwksUri?: string; // defaults to discovery from issuer; must be https (http only for loopback hosts)
+  /** This server's resource identifier, exactly one. Tokens must carry exactly this string as `aud`. */
+  audience: string;
+  /** Where to fetch the signing keys. Defaults to discovery from `issuer` (RFC 8414). Must be
+   * https; http is accepted only for loopback hosts. */
+  jwksUri?: string;
   /** Longest, in ms, cached signing keys are still used after the last successful JWKS fetch
    * when refreshes fail. Default 24 hours. Past it, verify throws `jwks_unavailable`. */
   maxStaleMs?: number;
@@ -25,16 +30,24 @@ export interface VerifierConfig {
 
 const MAX_IAT_SKEW_S = 60;
 
+/** The authenticated caller of a request, taken from a verified access token. */
 export interface Principal {
+  /** The asterism user id (the token's `sub`). */
   subject: string;
+  /** The OAuth client the token was issued to (`client_id`). */
   clientId: string;
+  /** The scopes granted, from the space-separated `scope` claim. */
   scopes: string[];
+  /** When the token expires (`exp`). */
   expiresAt: Date;
   /** Set when the token was issued by RFC 8693 token exchange: the client acting on the user's
    * behalf (the `act` claim's `sub`). `subject` is still the user and `clientId` the user's
    * original client. Undefined for ordinary tokens; delegated tokens are rejected unless the
    * actor is in `VerifierConfig.allowedActors`. */
-  actor?: { sub: string };
+  actor?: {
+    /** The actor's client id (the `act` claim's `sub`). */
+    sub: string;
+  };
   /** Every payload claim except the registered/protocol ones (`iss`, `sub`, `aud`, `exp`, `nbf`,
    * `iat`, `jti`, `client_id`, `scope`, `act`), e.g. `email` or `groups`. Values are passed through
    * unvalidated: checking their shape is the resource server's job. Always present; a plain
@@ -64,6 +77,7 @@ function actorOf(act: unknown): { sub: string } | null {
   return typeof sub === "string" && sub !== "" ? { sub } : null;
 }
 
+/** Why a token was rejected; the `reason` of a `TokenValidationError`. */
 export type TokenValidationReason =
   | "malformed"
   | "unknown_kid"
@@ -80,8 +94,11 @@ export type TokenValidationReason =
   | "invalid_link_state"
   | "link_confirmation_failed";
 
+/** Thrown when a token, link state or link confirmation fails verification. `reason` says why. */
 export class TokenValidationError extends Error {
+  /** The machine-readable failure reason. */
   readonly reason: TokenValidationReason;
+  /** Creates an error with the given `reason` and a human-readable `message`. */
   constructor(reason: TokenValidationReason, message: string) {
     super(message);
     this.name = "TokenValidationError";
@@ -95,10 +112,14 @@ export interface LinkState {
   sub: string;
   /** The state's nonce. Not tracked here: asterism enforces single use when the browser returns. */
   jti: string;
+  /** When the state expires (`exp`). */
   expiresAt: Date;
 }
 
+/** A verifier bound to one issuer and audience; create it with `createVerifier`. */
 export interface Verifier {
+  /** Verifies an access token (signature, `iss`, `aud`, `exp`, `nbf`, `typ`, required claims) and
+   * returns the caller. Throws `TokenValidationError`. */
   verify(token: string): Promise<Principal>;
   /** Verifies the `state` JWT asterism puts on a resource server's link URL (T23): signature
    * against the issuer's JWKS, `typ` `link-state+jwt`, `iss`, `resource` = this server (and no
@@ -129,6 +150,8 @@ const ACCESS_TOKEN: TokenType = { pattern: /^(?:application\/)?at\+jwt$/i, requi
 // Link state has always carried a typ, so a missing one is rejected.
 const LINK_STATE: TokenType = { pattern: /^(?:application\/)?link-state\+jwt$/i, required: true, name: "link-state+jwt", audienceClaim: "resource" };
 
+/** Creates a verifier. JWKS are fetched lazily on first use and cached in memory. Throws if
+ * `allowedActors` has an entry that is not a non-empty string. */
 export function createVerifier(config: VerifierConfig): Verifier {
   const allowedActors = new Set(config.allowedActors ?? []);
   for (const actor of allowedActors) {

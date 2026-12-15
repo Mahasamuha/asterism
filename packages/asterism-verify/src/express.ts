@@ -2,12 +2,15 @@ import type { Request, Response, NextFunction, RequestHandler } from "express";
 import { createVerifier, TokenValidationError, type VerifierConfig, type Principal, type Verifier } from "./verify.js";
 import type { LinkConfirmation } from "./link.js";
 
+/** An Express request after `createBearerAuthMiddleware` has run. */
 export interface AuthenticatedRequest extends Request {
+  /** The verified caller; set by the bearer middleware on success. */
   principal?: Principal;
 }
 
 /** One scope a resource server offers, advertised in the `asterism_scopes` extension member. */
 export interface ResourceScope {
+  /** The scope string, an RFC 6749 scope token. Unique; `offline_access` and `openid` are reserved. */
   name: string;
   /** Shown to the user on the consent screen. Non-empty, at most 300 characters. */
   description: string;
@@ -23,6 +26,7 @@ export interface ResourceScope {
   freshSignIn?: boolean;
 }
 
+/** Optional members of the protected resource metadata document. */
 export interface ProtectedResourceMetadataOptions {
   /** Emitted as `resource_name`. Non-empty, at most 200 characters. */
   resourceName?: string;
@@ -288,10 +292,13 @@ export function protectedResourceMetadataHandler(config: VerifierConfig, options
  * and do NOT link. `finish` clears the cookie even when it throws. Express 5
  * forwards a rejected handler promise to your error middleware. */
 export interface LinkHandlers {
+  /** Handles `GET <link_url>?state=...`: sets the link cookie and redirects (302) to asterism. */
   start(req: Request, res: Response): Promise<void>;
+  /** Handles `GET <link_url>?code=...`: clears the cookie and resolves with the confirmed user. */
   finish(req: Request, res: Response): Promise<LinkConfirmation>;
 }
 
+/** Wraps `verifier.link` as Express handlers for the link URL; see `LinkHandlers`. */
 export function createLinkHandlers(verifier: Verifier): LinkHandlers {
   const queryString = (req: Request, key: string): string => {
     const value = req.query[key];
