@@ -53,7 +53,10 @@
       <div class="actions"><button type="submit">save</button></div>
     </form>
 
-    <h2>Account linking</h2>
+    <%# Collapsed unless this server uses linking or the form came back with changes: most servers never link. %>
+    <% const linkOpen = !!(s.linkUrl || s.publishedLinkUrl || linkForm.linkUrl) || linkForm.linkPolicy !== s.linkPolicy; %>
+    <details class="section"<%= linkOpen ? ' open' : '' %>>
+    <summary><h2>Account linking</h2> <span class="muted"><%= s.linkUrl ? s.linkPolicy : 'not used' %></span></summary>
     <form method="POST" action="/admin/resource-servers/<%= s.id %>/link" class="card">
       <input type="hidden" name="csrf_token" value="<%= csrfToken %>">
       <p class="muted">After a user consents, asterism sends the browser to the link URL so they can link an account on this server. Only this stored value is ever used; a <code>link_url</code> the server publishes is applied only when you accept it above.
@@ -69,6 +72,7 @@
       </select>
       <div class="actions"><button type="submit">save link settings</button></div>
     </form>
+    </details>
 
     <h2>Scopes</h2>
     <% if (!s.hasSnapshot) { %><%- include('../partials/banner', { status: 'warning', title: 'No metadata snapshot yet', text: 'No scopes are known until the first fetch succeeds. Try refreshing the metadata.' }) %><% } %>
@@ -108,7 +112,10 @@
     </div>
     <% } %>
 
-    <h2>Token exchange</h2>
+    <%# Collapsed unless this server has policies or a policy form came back with an error: most servers never exchange. %>
+    <% const exchangeOpen = exchangePolicies.length > 0 || !!policyEdit || !!(policyForm.targetResource || policyForm.actorClientId || policyForm.scopes); %>
+    <details class="section"<%= exchangeOpen ? ' open' : '' %>>
+    <summary><h2>Token exchange</h2> <span class="muted"><%= exchangePolicies.length === 0 ? 'not used' : exchangePolicies.length + (exchangePolicies.length === 1 ? ' policy' : ' policies') %></span></summary>
     <p class="muted">Lets this server act on behalf of its users: a token for this server, presented by the actor client below, may be exchanged for a token for the target server, limited to the listed scopes (only long-lived scopes can be listed). Users still consent per target. With no policy, nothing can be exchanged.</p>
     <% if (exchangePolicies.length === 0) { %>
     <%- include('../partials/empty', { title: 'No exchange policies', text: 'This server cannot exchange tokens for any other server.' }) %>
@@ -149,6 +156,7 @@
       <div class="actions"><button type="submit">add policy</button></div>
     </form>
     <% } %>
+    </details>
 
     <h2>Remove</h2>
     <p><a class="ghost" href="/admin/resource-servers/<%= s.id %>/remove">remove this server →</a></p>

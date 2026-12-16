@@ -646,6 +646,52 @@ describe("resource server changes", () => {
     expect(s.setScopePolicy).not.toHaveBeenCalled();
   });
 
+  describe("collapsible linking and exchange sections", () => {
+    const page = "/admin/resource-servers/rs1";
+    /** Whether the <details> around the section headed `heading` renders open; throws if there is none. */
+    function sectionOpen(text: string, heading: string): boolean {
+      const m = new RegExp(`<details class="section"( open)?>\\s*<summary><h2>${heading}</h2>`).exec(text);
+      if (!m) throw new Error(`no collapsible section "${heading}"`);
+      return m[1] !== undefined;
+    }
+
+    it("collapses both on a server that uses neither", async () => {
+      const { text } = await open(page);
+      expect(sectionOpen(text, "Account linking")).toBe(false);
+      expect(sectionOpen(text, "Token exchange")).toBe(false);
+      expect(text).toContain("not used");
+    });
+
+    it("opens linking when a link URL is stored, or only published by the server", async () => {
+      s.findResourceServerById.mockResolvedValue(status({ linkUrl: "https://mcp.example.test/link", linkPolicy: "required" }));
+      expect(sectionOpen((await open(page)).text, "Account linking")).toBe(true);
+      s.findResourceServerById.mockResolvedValue(status({ publishedLinkUrl: "https://mcp.example.test/link" }));
+      expect(sectionOpen((await open(page)).text, "Account linking")).toBe(true);
+    });
+
+    it("opens linking when a refused save comes back with a policy change", async () => {
+      s.setLinkConfig.mockRejectedValue(new svc.ResourceServerError("A required link step needs a link URL."));
+      const { res, text } = await post(`${page}/link`, { link_url: "", link_policy: "required" }, page);
+      expect(res.status).toBe(400);
+      expect(sectionOpen(text, "Account linking")).toBe(true);
+    });
+
+    it("opens exchange when the server has a policy", async () => {
+      x.policiesForActor.mockResolvedValue([{ id: "pol1", actorClientId: "https://a.example/c.json", actorResource: "https://mcp.example.test/mcp", targetResource: "https://other.example.test/mcp", scopes: ["read"], createdBy: "cli" }] as never);
+      const { text } = await open(page);
+      expect(sectionOpen(text, "Token exchange")).toBe(true);
+      expect(text).toContain("1 policy");
+    });
+
+    it("opens exchange when a refused add comes back refilled, even with no policies yet", async () => {
+      s.listResourceServers.mockResolvedValue([status(), status({ id: "rs2", identifier: "https://other.example.test/mcp", displayName: "Other" })]);
+      x.createPolicy.mockRejectedValue(new exchange.ExchangePolicyError("nope"));
+      const { res, text } = await post(`${page}/exchange-policies/create`, { target_resource: "https://other.example.test/mcp", actor_client_id: "https://a.example/c.json", scopes: "read" }, page);
+      expect(res.status).toBe(400);
+      expect(sectionOpen(text, "Token exchange")).toBe(true);
+    });
+  });
+
   describe("account linking", () => {
     const LINK = "https://mcp.example.test/link";
     const page = "/admin/resource-servers/rs1";

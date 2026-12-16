@@ -359,7 +359,7 @@ clients, which exist only in the UI, everything it does is also possible with
 `asterism-cli`; both write the same `admin_audit_log` rows (actor `user:<id>` or `cli`).
 
 A resource server's page has a "Token exchange" section for the policies that let
-another resource server act for users against it; see
+this server act for its users against another resource server; see
 [token-exchange.md](token-exchange.md).
 
 It also has an "Account linking" section: the link URL users are sent to after consent,
@@ -367,6 +367,10 @@ and whether linking is `required` or `optional`. A `link_url` the server publish
 applied only when you accept it; see [link-hook.md](link-hook.md). A link URL is https
 on the default port, or http on a loopback host for local development. The CLI shows the
 link settings in `resource-server show` but cannot set them.
+
+Most servers use neither, so both sections start collapsed. Each opens on its own when the
+server uses it (a stored or published link URL, an exchange policy) or when a form in it
+comes back with an error.
 
 - Who is an admin. An OIDC user whose normalized `groups` claim (after
   `OIDC_CLAIM_MAP`) contains one of `ADMIN_GROUPS`. The claim is re-checked with the

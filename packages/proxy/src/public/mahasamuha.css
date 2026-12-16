@@ -409,6 +409,9 @@ td.col-server code { white-space: normal; overflow-wrap: normal; word-break: bre
 details summary { cursor: pointer; color: var(--text-heading); }
 details[open] summary { margin-bottom: 8px; }
 details .muted { margin: 8px 0 4px; }
+details.section { margin-top: 48px; }
+details.section > summary h2 { display: inline; margin: 0; }
+details.section > summary .muted { margin: 0 0 0 8px; }
 
 /* ---- Page-specific pieces. ---- */
 .eyebrow.back { margin-bottom: 16px; }
