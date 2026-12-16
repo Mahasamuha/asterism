@@ -66,9 +66,9 @@ pnpm dev            # http://localhost:3000, discovery at /.well-known/oauth-aut
 
 With local accounts enabled, open `/setup` once to create the first account.
 
-Approve your MCP servers with `asterism-cli resource-server approve <identifier>` (in development: `pnpm --filter @mcp-auth/proxy resource-server approve <identifier>`). Each server describes its own scopes in its RFC 9728 metadata; see "Resource servers" in `docs/deployment.md`. An unapproved `resource` is always refused with `invalid_target`.
+Approve your MCP servers with `asterism-cli resource-server approve <identifier>` (in development: `pnpm --filter @mcp-auth/proxy resource-server approve <identifier>`). Each server describes its own scopes in its RFC 9728 metadata; see "Resource servers" in [docs/deployment.md](docs/deployment.md#resource-servers). An unapproved `resource` is always refused with `invalid_target`.
 
-The full stack, proxy plus Postgres, runs with `docker compose up -d`. In production, run the proxy behind your ingress and set `TRUST_PROXY`.
+The full stack, proxy plus Postgres, runs with `docker compose up -d`. In production, run the proxy behind your ingress and set `TRUST_PROXY`. Read [docs/deployment.md](docs/deployment.md) before exposing it: it covers the reverse proxy, TLS, the upstream IdP, first-run setup, resource servers, the admin UI and the published image.
 
 ## Configuration
 
@@ -116,6 +116,7 @@ pnpm --filter @mcp-auth/proxy resource-server approve <identifier>   # also: lis
 Inside the container, use `asterism-cli` with the same subcommands, for example `docker compose exec asterism-proxy asterism-cli deny-client list`. `asterism-cli help` prints every command with its flags. `local-user add` prompts for the password; to pipe it in instead, use `docker compose exec -T`.
 
 Further reading:
+- [docs/deployment.md](docs/deployment.md): deploying and operating the proxy (reverse proxy, TLS, OIDC, resource servers, admin UI, logs, the published image).
 - [docs/key-rotation.md](docs/key-rotation.md): the signing-key rotation runbook.
 - [docs/token-exchange.md](docs/token-exchange.md): on-behalf-of token exchange for proxying MCP servers (actors, policies, the actor contract).
 - [docs/link-hook.md](docs/link-hook.md): account linking during Connect (the `link_url` contract for modules, operator approval and policy, logs and request references).
