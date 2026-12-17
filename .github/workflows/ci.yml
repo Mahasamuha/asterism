@@ -92,12 +92,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          # mahasamuha/asterism-proxy is the old image name, pushed as a transition
-          # alias so existing deployments keep pulling. Remove it once they have
-          # switched to mahasamuha/asterism.
-          images: |
-            mahasamuha/asterism
-            mahasamuha/asterism-proxy
+          images: mahasamuha/asterism
           flavor: latest=false
           tags: |
             type=ref,event=branch
