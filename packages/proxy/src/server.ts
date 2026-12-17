@@ -28,6 +28,7 @@ import { pruneExpiredRows } from "./cleanup.js";
 import { startRegistryListener, stopRegistryListener } from "./resource-servers/registry-listener.js";
 import { REFRESH_JOB_INTERVAL_MS, refreshDueResourceServers } from "./resource-servers/refresh-job.js";
 import { CONTENT_SECURITY_POLICY } from "./security-headers.js";
+import { distDir } from "@mahasamuha/theme/node";
 
 const log = createLogger("server");
 
@@ -99,17 +100,29 @@ if (config.trustProxy !== undefined) {
 // cookies. There is deliberately no ephemeral fallback.
 app.use(cookieParser(config.cookieSecret));
 
-// The admin UI's stylesheet and fonts (src/public, copied into dist by the
-// build). Static files only: no directory index, no trailing-slash redirect.
-app.use(
-  "/assets",
-  express.static(path.join(__dirname, "public"), {
-    index: false,
-    redirect: false,
-    // Overrides the global no-store (serve-static leaves an already-set Cache-Control alone).
-    setHeaders: (res) => res.setHeader("Cache-Control", "public, max-age=86400"),
-  }),
-);
+// Static assets, served with a 1-day Cache-Control. Static files only: no
+// directory index, no trailing-slash redirect.
+const assetOptions = {
+  index: false,
+  redirect: false,
+  // Overrides the global no-store (serve-static leaves an already-set Cache-Control alone).
+  setHeaders: (res: Response) => res.setHeader("Cache-Control", "public, max-age=86400"),
+} as const;
+
+// @mahasamuha/theme's dist (stylesheet, fonts, marks) under /assets/theme. It also
+// holds JS, which no page needs, so only the page asset types are served. Mounted
+// before /assets so the theme path is never looked up in src/public.
+app.use("/assets/theme", (req, res, next) => {
+  if (!/\.(css|woff2|svg|png)$/.test(req.path)) {
+    res.status(404).end();
+    return;
+  }
+  next();
+});
+app.use("/assets/theme", express.static(distDir, assetOptions));
+
+// The admin UI's own stylesheet (src/public, copied into dist by the build).
+app.use("/assets", express.static(path.join(__dirname, "public"), assetOptions));
 
 app.get("/health", (_req: Request, res: Response) => {
   res.status(200).json({ status: "ok" });

@@ -55,8 +55,8 @@
         <input type="hidden" name="csrf_token" value="<%= csrfToken %>">
         <input type="hidden" name="flow" value="<%= flow %>">
         <div class="actions">
-          <button class="ghost" type="submit" name="action" value="deny">deny</button>
-          <button type="submit" name="action" value="approve"><%= (isDevice && userCode) ? "the code matches · approve →" : "approve →" %></button>
+          <button class="maha-focus maha-button maha-button--ghost" type="submit" name="action" value="deny">deny</button>
+          <button class="maha-focus maha-button" type="submit" name="action" value="approve"><%= (isDevice && userCode) ? "the code matches · approve →" : "approve →" %></button>
         </div>
       </form>
     </div>

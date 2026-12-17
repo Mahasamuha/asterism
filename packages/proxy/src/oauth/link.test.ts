@@ -117,7 +117,7 @@ describe("beginLink", () => {
     expect(r.headers.get("cache-control")).toBe("no-store");
     expect(r.text).toContain("Continuing to Test MCP to link your account");
     const target = metaRefreshUrl(r.text);
-    expect(r.text).toContain(`<a class="button" href="${target.replaceAll("&", "&amp;")}">Continue</a>`);
+    expect(r.text).toContain(`<a class="maha-focus maha-button" href="${target.replaceAll("&", "&amp;")}">Continue</a>`);
     const loc = new URL(target);
     expect(loc.origin + loc.pathname).toBe("https://backend.example.test/link");
     expect(loc.searchParams.get("tenant")).toBe("a");

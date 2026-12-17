@@ -262,8 +262,9 @@ describe("request id and security headers", () => {
     }
     const bad = await fetch(`${base}/oauth/token`, { method: "POST", headers: { "content-type": "application/json" }, body: "{" });
     expect(bad.headers.get("cache-control")).toBe("no-store");
-    expect((await fetch(`${base}/assets/mahasamuha.css`)).headers.get("cache-control")).toBe("public, max-age=86400");
-    expect((await fetch(`${base}/assets/fonts/Geist-Variable.woff2`)).headers.get("cache-control")).toBe("public, max-age=86400");
+    expect((await fetch(`${base}/assets/asterism.css`)).headers.get("cache-control")).toBe("public, max-age=86400");
+    expect((await fetch(`${base}/assets/theme/theme.css`)).headers.get("cache-control")).toBe("public, max-age=86400");
+    expect((await fetch(`${base}/assets/theme/fonts/Geist-Variable.woff2`)).headers.get("cache-control")).toBe("public, max-age=86400");
     db.prisma.signingKey.findMany.mockResolvedValue([{ publicJwk: { kid: "k1" } }]);
     const jwks = await fetch(`${base}/.well-known/jwks.json`);
     expect(jwks.status).toBe(200);
@@ -271,19 +272,32 @@ describe("request id and security headers", () => {
     expect(jwks.headers.get("cache-control")).toBe("public, max-age=3600");
   });
 
-  it("serves the stylesheet, fonts and brand marks under /assets with the strict CSP, and nothing else there", async () => {
+  it("serves asterism's stylesheet under /assets and the theme package's css, fonts and marks under /assets/theme, with the strict CSP", async () => {
     const base = await boot();
-    const css = await fetch(`${base}/assets/mahasamuha.css`);
+    const own = await fetch(`${base}/assets/asterism.css`);
+    expect(own.status).toBe(200);
+    expect(own.headers.get("content-type")).toMatch(/^text\/css/);
+    expect(own.headers.get("content-security-policy")).toBe(CSP);
+    const css = await fetch(`${base}/assets/theme/theme.css`);
     expect(css.status).toBe(200);
     expect(css.headers.get("content-type")).toMatch(/^text\/css/);
     expect(css.headers.get("content-security-policy")).toBe(CSP);
-    const font = await fetch(`${base}/assets/fonts/Geist-Variable.woff2`);
+    expect(css.headers.get("cache-control")).toBe("public, max-age=86400");
+    const font = await fetch(`${base}/assets/theme/fonts/Geist-Variable.woff2`);
     expect(font.status).toBe(200);
     expect(font.headers.get("content-type")).toBe("font/woff2");
-    const mark = await fetch(`${base}/assets/brand/mahasamuha-mark.svg`);
+    const mark = await fetch(`${base}/assets/theme/assets/logos/mahasamuha-mark.svg`);
     expect(mark.status).toBe(200);
     expect(mark.headers.get("content-type")).toMatch(/^image\/svg\+xml/);
-    for (const path of ["/assets/", "/assets/fonts", "/assets/missing.css", "/assets/../server.js"]) {
+  });
+
+  it("serves nothing else under /assets, including the theme package's JS", async () => {
+    const base = await boot();
+    for (const path of [
+      "/assets/", "/assets/fonts", "/assets/missing.css", "/assets/../server.js",
+      "/assets/mahasamuha.css", "/assets/brand/mahasamuha-mark.svg",
+      "/assets/theme/", "/assets/theme/index.js", "/assets/theme/react/index.js", "/assets/theme/tokens.json", "/assets/theme/missing.css",
+    ]) {
       const res = await fetch(`${base}${path}`);
       expect(res.status, path).toBe(404);
     }

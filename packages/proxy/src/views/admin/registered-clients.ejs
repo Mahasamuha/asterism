@@ -6,7 +6,7 @@
       <input id="client_name" name="client_name" type="text" value="<%= form.clientName %>" required maxlength="200">
       <label for="redirect_uris">Redirect URIs (one per line)</label>
       <textarea id="redirect_uris" name="redirect_uris" rows="3" required><%= form.redirectUris %></textarea>
-      <div class="actions"><button type="submit">register</button></div>
+      <div class="actions"><button class="maha-focus maha-button" type="submit">register</button></div>
     </form>
     <% if (clients.length === 0) { %>
     <%- include('../partials/empty', { title: 'No clients are registered', text: 'Register one above.' }) %>

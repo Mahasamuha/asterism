@@ -14,7 +14,7 @@
             <td>
               <form method="POST" action="/grants/<%= r.id %>/revoke">
                 <input type="hidden" name="csrf_token" value="<%= csrfToken %>">
-                <button type="submit" class="ghost">revoke</button>
+                <button class="maha-focus maha-button maha-button--ghost" type="submit">revoke</button>
               </form>
             </td>
           </tr>
@@ -24,7 +24,7 @@
             <td>
               <form method="POST" action="/grants/<%= r.id %>/delegations/<%= d.id %>/revoke">
                 <input type="hidden" name="csrf_token" value="<%= csrfToken %>">
-                <button type="submit" class="ghost">revoke</button>
+                <button class="maha-focus maha-button maha-button--ghost" type="submit">revoke</button>
               </form>
             </td>
           </tr>
