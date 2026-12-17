@@ -106,10 +106,13 @@ describe("link.finish", () => {
   it("P0 redeems the code with the cookie's verifier and returns the confirmation", async () => {
     const v = createVerifier(config());
     const { cookie, cookieHeader } = await started(v);
-    const stored = JSON.parse(Buffer.from(cookie.split(";")[0]!.split("=")[1]!, "base64url").toString()) as { v: string };
+    const stored = JSON.parse(Buffer.from(cookie.split(";")[0]!.split("=")[1]!, "base64url").toString()) as { v: string; s: string };
     const done = await v.link.finish("code-1", `other=1; ${cookieHeader}; more=2`);
     expect(done.sub).toBe("user-1");
+    expect(done.state).toBe(stored.s);
+    expect(new URL(done.returnUrl("linked")).searchParams.get("state")).toBe(done.state);
     expect(done.jti).toBe("nonce-1");
+    expect(done.claims).toEqual({});
     expect(redeemFetch).toHaveBeenCalledOnce();
     const [url, init] = redeemFetch.mock.calls[0] as [string, RequestInit];
     expect(url).toBe(REDEEM);
@@ -118,6 +121,36 @@ describe("link.finish", () => {
     expect(String(init.body)).toBe(new URLSearchParams({ code: "code-1", code_verifier: stored.v }).toString());
     expect(init.signal).toBeInstanceOf(AbortSignal);
     expect(init.redirect).toBe("error");
+  });
+
+  it("P0 passes the redeemed claims through, and treats absent claims as {}", async () => {
+    const v = createVerifier(config());
+    const { cookieHeader } = await started(v);
+    const claims = { email: "a@example.test", groups: ["ops"] };
+    redeemFetch.mockResolvedValueOnce(redeemOk({ sub: "user-1", resource: AUD, jti: "nonce-1", claims }));
+    expect((await v.link.finish("c", cookieHeader)).claims).toEqual(claims);
+    redeemFetch.mockResolvedValueOnce(redeemOk({ sub: "user-1", resource: AUD, jti: "nonce-1" }));
+    expect((await v.link.finish("c", cookieHeader)).claims).toEqual({});
+  });
+
+  it("P0 accepts a large claims response and rejects one over the cap", async () => {
+    const v = createVerifier(config());
+    const { cookieHeader } = await started(v);
+    const claims = { groups: Array.from({ length: 1000 }, (_, i) => `group-${i}`) };
+    expect(JSON.stringify(claims).length).toBeGreaterThan(9_000);
+    redeemFetch.mockResolvedValueOnce(redeemOk({ sub: "user-1", resource: AUD, jti: "nonce-1", claims }));
+    expect((await v.link.finish("c", cookieHeader)).claims).toEqual(claims);
+    redeemFetch.mockResolvedValueOnce(redeemOk({ sub: "user-1", resource: AUD, jti: "nonce-1", claims: { big: "x".repeat(70_000) } }));
+    expect(await reasonOf(v.link.finish("c", cookieHeader))).toBe("link_confirmation_failed");
+  });
+
+  it("P0 rejects claims that are not a plain object", async () => {
+    const v = createVerifier(config());
+    const { cookieHeader } = await started(v);
+    for (const claims of [[], null, "email", 1, true]) {
+      redeemFetch.mockResolvedValueOnce(redeemOk({ sub: "user-1", resource: AUD, jti: "nonce-1", claims }));
+      expect(await reasonOf(v.link.finish("c", cookieHeader)), JSON.stringify(claims)).toBe("link_confirmation_failed");
+    }
   });
 
   it("P0 rejects a missing cookie, an empty code, and a different cookie name", async () => {
@@ -168,7 +201,7 @@ describe("link.finish", () => {
       redeemOk({ sub: 1, resource: AUD, jti: "nonce-1" }),
       redeemOk("null"),
       redeemOk("[]"),
-      redeemOk({ sub: "user-1", resource: AUD, jti: "nonce-1", pad: "x".repeat(5000) }),
+      redeemOk({ sub: "user-1", resource: AUD, jti: "nonce-1", pad: "x".repeat(70_000) }),
       new Response(JSON.stringify({ sub: "user-1", resource: AUD, jti: "nonce-1" }), { status: 201 }),
     ];
     for (const res of bodies) {

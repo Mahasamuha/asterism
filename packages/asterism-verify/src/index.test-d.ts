@@ -74,7 +74,8 @@ expectTypeOf<LinkStart>().toEqualTypeOf<{ redirectTo: string; cookie: string }>(
 expectTypeOf<LinkHelper["start"]>().toEqualTypeOf<(state: string) => Promise<LinkStart>>();
 expectTypeOf<LinkHelper["finish"]>().toEqualTypeOf<(code: string, cookieHeader: string | undefined) => Promise<LinkFinish>>();
 expectTypeOf<LinkHelper["clearCookie"]>().toEqualTypeOf<string>();
-expectTypeOf<LinkConfirmation>().toEqualTypeOf<{ sub: string; jti: string; returnUrl(outcome: LinkOutcome, errorDescription?: string): string }>();
+expectTypeOf<LinkConfirmation>().toEqualTypeOf<{ sub: string; jti: string; state: string; claims: Readonly<Record<string, unknown>>; returnUrl(outcome: LinkOutcome, errorDescription?: string): string }>();
+expectTypeOf<LinkConfirmation["claims"]>().toEqualTypeOf<Readonly<Record<string, unknown>>>();
 expectTypeOf<LinkFinish>().toExtend<LinkConfirmation>();
 expectTypeOf<LinkFinish["clearCookie"]>().toEqualTypeOf<string>();
 expectTypeOf(createLinkHandlers).parameters.toEqualTypeOf<[Verifier]>();

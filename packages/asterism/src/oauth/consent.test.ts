@@ -782,6 +782,22 @@ describe("group-gated scopes and released claims", () => {
     }
   });
 
+  it("approval records the claims in registry order (pinned), not the order they were shown in, and drops a withdrawn one", async () => {
+    const server = (await import("../resource-registry.js")).lookupResourceServer(RESOURCE)!;
+    server.releaseClaims = ["name", "email", "groups"];
+    try {
+      const client = await boundClient();
+      const page = await getPath(app.baseUrl, "/oauth/consent?flow=h1", client.fetch);
+      server.releaseClaims = ["email", "name"]; // reordered, and groups withdrawn, after the page was shown
+      await postForm(app.baseUrl, "/oauth/consent", { flow: "h1", action: "approve", csrf_token: csrfFrom(page.text) }, client.fetch);
+      const call = m("grant", "upsert").mock.calls[0]![0];
+      expect(call.create.releasedClaims).toEqual(["email", "name"]);
+      expect(call.update.releasedClaims).toEqual(["email", "name"]);
+    } finally {
+      server.releaseClaims = [];
+    }
+  });
+
   it("a request that was never shown records no claims", async () => {
     const server = (await import("../resource-registry.js")).lookupResourceServer(RESOURCE)!;
     server.releaseClaims = ["email"];

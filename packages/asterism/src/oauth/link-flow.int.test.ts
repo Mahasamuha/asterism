@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Router } from "express";
+import { Prisma } from "../generated/prisma/client.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { TokenValidationError, createVerifier } from "../../../asterism-verify/src/index.js";
 import { GRANT_TYPE_DEVICE, REDIRECT_URI, RESOURCE, getPath, postForm, startRouterApp, type RouterApp } from "../test-helpers/oauth-harness.js";
@@ -517,10 +518,56 @@ describe("link code misuse", () => {
     const row = await prisma.authorizationRequest.findUniqueOrThrow({ where: { handle: s.handle } });
     const first = await redeemLink(code, pair.verifier);
     expect(first.status).toBe(200);
-    expect(first.json).toEqual({ sub: s.userId, resource: RESOURCE, jti: row.linkNonce });
+    expect(first.json).toEqual({ sub: s.userId, resource: RESOURCE, jti: row.linkNonce, claims: {} });
     const second = await redeemLink(code, pair.verifier);
     expect(second.status).toBe(400);
     expect(second.json["error"]).toBe("invalid_grant");
+  });
+
+  describe("redeem claims", () => {
+    // Registers RESOURCE as releasing `released`, gives the user upstream claims,
+    // records `shown` on the flow as the consent page would, and redeems.
+    async function redeemWith(opts: { released: string[]; shown: string[]; lastKnownClaims: Prisma.InputJsonObject | null }) {
+      tweaks.realRegistry = true;
+      await seedResourceServer({ identifier: RESOURCE, scopes: [{ name: "read" }], releaseClaims: opts.released });
+      await setLinkConfig(RESOURCE, { linkUrl: "https://backend.example.test/link", linkPolicy: "required" }, "test");
+      await loadRegistry();
+      const s = await approved();
+      await prisma.user.update({ where: { id: s.userId }, data: { lastKnownClaims: opts.lastKnownClaims ?? Prisma.DbNull } });
+      await prisma.authorizationRequest.update({ where: { handle: s.handle }, data: { shownClaims: opts.shown } });
+      const pair = pkce();
+      const code = await confirmDirect(s, pair);
+      const r = await redeemLink(code, pair.verifier);
+      expect(r.status).toBe(200);
+      return r.json["claims"];
+    }
+    const upstream = { email: "a@example.test", name: "Ada", groups: ["ops"] };
+
+    it("returns the claims shown at consent and still released, with the stored values", async () => {
+      expect(await redeemWith({ released: ["email", "name"], shown: ["email", "name"], lastKnownClaims: upstream })).toEqual({ email: "a@example.test", name: "Ada" });
+    });
+
+    it("omits a claim released now but not shown at consent", async () => {
+      expect(await redeemWith({ released: ["email", "name"], shown: ["email"], lastKnownClaims: upstream })).toEqual({ email: "a@example.test" });
+    });
+
+    it("omits a shown claim the operator no longer releases", async () => {
+      expect(await redeemWith({ released: ["email"], shown: ["email", "name"], lastKnownClaims: upstream })).toEqual({ email: "a@example.test" });
+    });
+
+    it("is empty when the server releases nothing", async () => {
+      expect(await redeemWith({ released: [], shown: ["email"], lastKnownClaims: upstream })).toEqual({});
+    });
+
+    it("omits a released claim whose value is over 4 KiB and keeps the others, with no 500", async () => {
+      const groups = Array.from({ length: 1000 }, (_, i) => `group-${i}`);
+      expect(JSON.stringify(groups).length).toBeGreaterThan(4096);
+      expect(await redeemWith({ released: ["email", "groups"], shown: ["email", "groups"], lastKnownClaims: { ...upstream, groups } })).toEqual({ email: "a@example.test" });
+    });
+
+    it("is empty for a local-account user (no upstream claims)", async () => {
+      expect(await redeemWith({ released: ["email"], shown: ["email"], lastKnownClaims: null })).toEqual({});
+    });
   });
 
   it("a code past its two minutes is invalid_grant", async () => {

@@ -26,7 +26,8 @@ vi.mock("../identity/flow-binding.js", async (importOriginal) => {
 });
 
 // One server whose link settings the tests change.
-const linkSettings: { linkUrl: string | null; linkPolicy: "required" | "optional" } = { linkUrl: "https://backend.example.test/link?tenant=a", linkPolicy: "required" };
+const linkSettings: { linkUrl: string | null; linkPolicy: "required" | "optional"; releaseClaims: string[] } = { linkUrl: "https://backend.example.test/link?tenant=a", linkPolicy: "required", releaseClaims: [] };
+vi.mock("../identity/released-claims.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../identity/released-claims.js")>()), loadReleasedClaims: vi.fn(async () => ({})) }));
 vi.mock("../resource-registry.js", async () => {
   const base = (await import("../test-helpers/oauth-harness.js")).fakeResourceRegistry();
   return { ...base, lookupResourceServer: (id: string) => { const s = base.lookupResourceServer(id); return s ? { ...s, ...linkSettings } : s; } };
@@ -38,6 +39,7 @@ import { signLinkState } from "../crypto/signing-keys.js";
 import { bindFlow } from "../identity/flow-binding.js";
 import { createLinkRouter, beginLink, hasLinkUrl, LINK_STATE_TTL_MS } from "./link.js";
 import { logger } from "../logger.js";
+import { loadReleasedClaims } from "../identity/released-claims.js";
 
 const db = prisma as unknown as ReturnType<typeof createPrismaMock>;
 const m = (model: string, method: string) => db[model]![method]!;
@@ -78,9 +80,11 @@ beforeEach(() => {
   deny.mockClear();
   linkSettings.linkUrl = "https://backend.example.test/link?tenant=a";
   linkSettings.linkPolicy = "required";
+  linkSettings.releaseClaims = [];
+  vi.mocked(loadReleasedClaims).mockClear();
   row_ = {
     handle: "secret-handle-h1", flowRef: "ref1", clientId: "https://client.example.test/client.json", resource: RESOURCE, scopes: ["read"], redirectUri: REDIRECT_URI,
-    state: "st", flowType: "oauth", subject: "u1", requireFreshLogin: false, approvedAt: new Date(), linkNonce: NONCE, expiresAt: new Date(Date.now() + 60_000), createdAt: new Date(),
+    state: "st", flowType: "oauth", subject: "u1", requireFreshLogin: false, approvedAt: new Date(), shownClaims: [], linkNonce: NONCE, expiresAt: new Date(Date.now() + 60_000), createdAt: new Date(),
   };
   m("authorizationRequest", "findFirst").mockImplementation(async ({ where }: { where: { handle?: string; linkNonce?: string; linkCodeHash?: string } }) => {
     if (where.linkNonce !== undefined) return row_["linkNonce"] === where.linkNonce ? row_ : null;
@@ -618,12 +622,14 @@ describe("POST /oauth/link/redeem", () => {
   const invalidGrant = (r: { status: number; json: Record<string, unknown> }) => {
     expect(r.status).toBe(400);
     expect(r.json).toEqual({ error: "invalid_grant" });
+    expect(r.json).not.toHaveProperty("claims");
+    expect(loadReleasedClaims).not.toHaveBeenCalled();
   };
 
   it("returns sub, resource and jti uncached, and burns the code", async () => {
     const r = await redeem({ code: CODE, code_verifier: verifier });
     expect(r.status).toBe(200);
-    expect(r.json).toEqual({ sub: "u1", resource: RESOURCE, jti: NONCE });
+    expect(r.json).toEqual({ sub: "u1", resource: RESOURCE, jti: NONCE, claims: {} });
     expect(r.headers.get("cache-control")).toBe("no-store");
     expect(row_["linkCodeHash"]).toBeNull();
     expect(row_["linkCodeChallenge"]).toBeNull();
@@ -631,8 +637,36 @@ describe("POST /oauth/link/redeem", () => {
     expect(counter).toHaveBeenCalledWith("link_total", { outcome: "redeemed" });
   });
 
+  it("loads the claims for shown names that the server still releases (registry order) and returns them", async () => {
+    linkSettings.releaseClaims = ["groups", "email", "name"];
+    row_["shownClaims"] = ["name", "email", "phone"];
+    vi.mocked(loadReleasedClaims).mockResolvedValueOnce({ email: "a@example.test", name: "Ada" });
+    const r = await redeem({ code: CODE, code_verifier: verifier });
+    expect(r.status).toBe(200);
+    expect(r.json["claims"]).toEqual({ email: "a@example.test", name: "Ada" });
+    expect(loadReleasedClaims).toHaveBeenCalledWith("u1", ["email", "name"]);
+  });
+
+  it("asks for no names when nothing shown is released", async () => {
+    linkSettings.releaseClaims = ["groups"];
+    row_["shownClaims"] = ["email"];
+    const r = await redeem({ code: CODE, code_verifier: verifier });
+    expect(r.json["claims"]).toEqual({});
+    expect(loadReleasedClaims).toHaveBeenCalledWith("u1", []);
+  });
+
+  it("is 200 with empty claims when the resource server is no longer registered", async () => {
+    row_["resource"] = "https://gone.example.test/api";
+    row_["shownClaims"] = ["email"];
+    const r = await redeem({ code: CODE, code_verifier: verifier });
+    expect(r.status).toBe(200);
+    expect(r.json["claims"]).toEqual({});
+    expect(loadReleasedClaims).toHaveBeenCalledWith("u1", []);
+  });
+
   it("a replay of the code fails", async () => {
     expect((await redeem({ code: CODE, code_verifier: verifier })).status).toBe(200);
+    vi.mocked(loadReleasedClaims).mockClear();
     invalidGrant(await redeem({ code: CODE, code_verifier: verifier }));
     expect(counter).toHaveBeenCalledWith("link_total", { outcome: "redeem_failed" });
   });

@@ -492,9 +492,10 @@ describe("createLinkHandlers", () => {
     const done = await handlers.finish(fakeReq({ code: "c1" }, a.out.cookies[0]!.split(";")[0]), b.res);
     expect(done.sub).toBe("u1");
     expect(done.jti).toBe("n1");
+    expect(done.claims).toEqual({});
     expect(done.returnUrl("linked")).toBe(`${ISS}/oauth/link/return?state=${encodeURIComponent(state)}&outcome=linked`);
     expect(b.out.cookies).toEqual(["__Host-asterism-link=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"]);
-    expect(Object.keys(done).sort()).toEqual(["jti", "returnUrl", "sub"]);
+    expect(Object.keys(done).sort()).toEqual(["claims", "jti", "returnUrl", "state", "sub"]);
   });
 
   it("P0 start throws on a missing or invalid state and sets no cookie", async () => {

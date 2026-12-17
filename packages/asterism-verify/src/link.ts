@@ -18,8 +18,16 @@ export interface LinkStart {
 export interface LinkConfirmation {
   /** The asterism user id to link. */
   sub: string;
+  /** The identity claims the user consented to release to this resource, as the first access
+   * token will carry them (for example `email`). `{}` when none. */
+  claims: Readonly<Record<string, unknown>>;
   /** The link state's nonce. */
   jti: string;
+  /** The link-state JWT this attempt started from. The return URL carries it; a module that
+   * finishes linking later (for example after a backend round-trip) keeps it to build that URL.
+   * It is a bearer token, valid for up to 10 minutes: do not log it, and keep it no longer than the
+   * link attempt. */
+  state: string;
   /** The URL to send the browser to when the module is done. `errorDescription` is only used
    * with outcome `error`. */
   returnUrl(outcome: LinkOutcome, errorDescription?: string): string;
@@ -59,7 +67,8 @@ const INSECURE_COOKIE_NAME = "asterism-link";
 const COOKIE_MAX_AGE_S = 600;
 // Bounds the redeem request so a hung issuer can't hang the callback; same as the JWKS fetch.
 const FETCH_TIMEOUT_MS = 10_000;
-const MAX_REDEEM_BYTES = 4096;
+// Compared against text.length. Each released claim may be up to 4096 JSON chars, so leave room for several.
+const MAX_REDEEM_LENGTH = 65_536;
 // RFC 7636 §4.1: 32 random bytes, base64url, is 43 characters.
 const VERIFIER_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
@@ -101,7 +110,7 @@ export function createLinkHelper(config: VerifierConfig, verifyLinkState: (state
   const attributes = `Path=/; ${insecure ? "" : "Secure; "}HttpOnly; SameSite=Lax`;
   const clearCookie = `${name}=; ${attributes}; Max-Age=0`;
 
-  async function redeem(code: string, verifier: string): Promise<{ sub: string; resource: string; jti: string }> {
+  async function redeem(code: string, verifier: string): Promise<{ sub: string; resource: string; jti: string; claims: Record<string, unknown> }> {
     try {
       assertSecureUrl(base, "Issuer");
     } catch (err) {
@@ -126,16 +135,20 @@ export function createLinkHelper(config: VerifierConfig, verifyLinkState: (state
     let json: unknown;
     try {
       const text = await res.text();
-      if (text.length > MAX_REDEEM_BYTES) throw new Error("too large");
+      if (text.length > MAX_REDEEM_LENGTH) throw new Error("too large");
       json = JSON.parse(text);
     } catch {
       throw fail("Link redeem response is not valid JSON");
     }
-    const { sub, resource, jti } = (typeof json === "object" && json !== null ? json : {}) as Record<string, unknown>;
+    const { sub, resource, jti, claims } = (typeof json === "object" && json !== null ? json : {}) as Record<string, unknown>;
     if (typeof sub !== "string" || typeof resource !== "string" || typeof jti !== "string") {
       throw fail("Link redeem response is malformed");
     }
-    return { sub, resource, jti };
+    // Absent: an older asterism that does not send claims.
+    if (claims !== undefined && (typeof claims !== "object" || claims === null || Array.isArray(claims))) {
+      throw fail("Link redeem response is malformed");
+    }
+    return { sub, resource, jti, claims: (claims as Record<string, unknown> | undefined) ?? {} };
   }
 
   return {
@@ -170,6 +183,8 @@ export function createLinkHelper(config: VerifierConfig, verifyLinkState: (state
       return {
         sub: linkState.sub,
         jti: linkState.jti,
+        state,
+        claims: redeemed.claims,
         returnUrl(outcome, errorDescription) {
           const params = new URLSearchParams({ state, outcome });
           if (errorDescription !== undefined) params.set("error_description", errorDescription);

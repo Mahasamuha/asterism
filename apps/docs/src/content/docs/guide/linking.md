@@ -30,7 +30,7 @@ So the module must first prove that the browser in front of it is the one asteri
 
 1. asterism redirects the browser to `GET <link_url>?state=<JWT>`. The module verifies the state, generates a PKCE verifier, stores it (and the state) in a cookie, and redirects the browser to `<issuer>/oauth/link/confirm?state=...&code_challenge=...&code_challenge_method=S256`.
 2. asterism checks that the browser is the user's and redirects back to `<link_url>?code=<one-time code>`.
-3. The module reads and clears its cookie, then POSTs `code` and `code_verifier` to `<issuer>/oauth/link/redeem`. A 200 returns `{ sub, resource, jti }`; the module checks that `resource` is its own identifier and that `sub` and `jti` match the state.
+3. The module reads and clears its cookie, then POSTs `code` and `code_verifier` to `<issuer>/oauth/link/redeem`. A 200 returns `{ sub, resource, jti, claims }`, where `claims` holds the identity claims the user consented to release to this resource (the same ones the first access token will carry; `{}` when none); the module checks that `resource` is its own identifier and that `sub` and `jti` match the state.
 4. Only then does the module run its backend sign-in and store the link for `sub`. Afterwards it redirects to `<issuer>/oauth/link/return?state=<original JWT>&outcome=linked|cancelled|error[&error_description=...]`.
 
 `verifier.link` does steps 1 to 3 and builds the step 4 URL. [`createLinkHandlers`](/asterism/api/functions/createlinkhandlers/) wraps it for Express.
@@ -61,7 +61,7 @@ app.get("/asterism/link", async (req, res) => {
 ```
 
 - `start(req, res)` handles `?state=`: verifies it, appends the cookie, sets `Cache-Control: no-store` and redirects (302) to asterism's confirm endpoint.
-- `finish(req, res)` handles `?code=`: always appends the cookie-clearing header, even if it then throws, and resolves with `{ sub, jti, returnUrl }`. Run your backend sign-in only after it resolves.
+- `finish(req, res)` handles `?code=`: always appends the cookie-clearing header, even if it then throws, and resolves with `{ sub, jti, state, claims, returnUrl }`. Run your backend sign-in only after it resolves.
 - `returnUrl(outcome, errorDescription?)` builds the return URL. `outcome` is `"linked"`, `"cancelled"` or `"error"`; `errorDescription` is used only with `"error"`. Use `returnUrl("cancelled")` if the user backs out in your UI. asterism writes `error_description` to its logs and never shows it to the user.
 - If the user is already linked, still run the confirmation, then return `linked` straight away.
 
@@ -72,7 +72,7 @@ app.get("/asterism/link", async (req, res) => {
 Call the helper directly:
 
 - `verifier.link.start(state)` returns `{ redirectTo, cookie }`. Send a 302 to `redirectTo` and the `cookie` as a `Set-Cookie` header.
-- `verifier.link.finish(code, cookieHeader)` returns `{ sub, jti, returnUrl, clearCookie }`. `cookieHeader` is the request's `Cookie` header. Send `clearCookie` as a `Set-Cookie` header.
+- `verifier.link.finish(code, cookieHeader)` returns `{ sub, jti, state, claims, returnUrl, clearCookie }`. `cookieHeader` is the request's `Cookie` header. Send `clearCookie` as a `Set-Cookie` header.
 - `verifier.link.clearCookie` is the same deleting value, for clearing the cookie even when `finish` fails.
 
 See [`LinkHelper`](/asterism/api/interfaces/linkhelper/).
@@ -91,7 +91,7 @@ asterism cannot enforce any of this; the module is responsible for all of it:
 
 - Verify the state with `verifier.verifyLinkState(state)`: signature, `typ` `link-state+jwt`, `iss`, `resource` equal to your identifier and no `aud`, `sub`, `jti` and an unexpired `exp`.
 - Generate a PKCE S256 verifier per attempt (32 random bytes, base64url) and keep it in a `__Host-` `Secure` `HttpOnly` cookie. Never take the verifier from the URL or any other attacker-controllable input.
-- Redeem the code at `/oauth/link/redeem` with that verifier before doing anything else, and treat anything other than a 200 with `{ sub, resource, jti }` as failure.
+- Redeem the code at `/oauth/link/redeem` with that verifier before doing anything else, and treat anything other than a 200 with string `sub`, `resource` and `jti` as failure. `claims`, if present, must be an object (an older issuer omits it; the helper treats that as `{}`).
 - Check that `resource` is your own identifier and that `sub` and `jti` equal the state's.
 - Clear the cookie when the code comes back, whether or not redemption succeeds.
 - Never store a link, or sign in to the backend on the user's behalf, before redemption has succeeded.
