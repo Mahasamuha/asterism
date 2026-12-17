@@ -10,6 +10,11 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY packages/asterism/package.json ./packages/asterism/
 COPY packages/asterism-verify/package.json ./packages/asterism-verify/
 RUN pnpm install --frozen-lockfile
+# Before any source COPY: the prod node_modules depends only on the manifests and
+# lockfile, so a source-only change reuses this layer (and the runtime layer copied
+# from it) instead of re-shipping ~380MB on every pull.
+# --legacy: pnpm 10 refuses plain deploy unless inject-workspace-packages is set; asterism has no workspace deps.
+RUN pnpm deploy --legacy --filter @mahasamuha/asterism --prod /app/deploy
 
 COPY tsconfig.base.json ./
 COPY packages/asterism/src ./packages/asterism/src
@@ -24,9 +29,6 @@ RUN DATABASE_URL=postgresql://build:build@localhost:5432/build \
     pnpm --filter @mahasamuha/asterism exec prisma generate
 RUN pnpm --filter @mahasamuha/asterism build
 
-# --legacy: pnpm 10 refuses plain deploy unless inject-workspace-packages is set; asterism has no workspace deps.
-RUN pnpm deploy --legacy --filter @mahasamuha/asterism --prod /app/deploy
-
 # --- runtime stage ---
 FROM node:24.18.0-alpine
 WORKDIR /app
@@ -37,10 +39,11 @@ COPY --from=builder /app/packages/asterism/prisma ./prisma
 # prisma migrate deploy (docker-entrypoint.sh) reads the datasource URL from this config.
 COPY --from=builder /app/packages/asterism/prisma.config.ts ./
 COPY packages/asterism/config ./config
-COPY packages/asterism/docker-entrypoint.sh ./
+COPY --chmod=755 packages/asterism/docker-entrypoint.sh ./
 # Operator CLIs: docker compose exec asterism asterism-cli <command> ...
 COPY --chmod=755 packages/asterism/asterism-cli.sh /usr/local/bin/asterism-cli
-RUN chmod +x docker-entrypoint.sh && chown -R node:node /app
+# No chown: /app stays root-owned and read-only to the node user (nothing writes
+# there), and a chown -R would duplicate node_modules into a second layer.
 
 USER node
 
