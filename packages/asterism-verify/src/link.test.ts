@@ -133,6 +133,17 @@ describe("link.finish", () => {
     expect((await v.link.finish("c", cookieHeader)).claims).toEqual({});
   });
 
+  it("P0 accepts a large claims response and rejects one over the cap", async () => {
+    const v = createVerifier(config());
+    const { cookieHeader } = await started(v);
+    const claims = { groups: Array.from({ length: 1000 }, (_, i) => `group-${i}`) };
+    expect(JSON.stringify(claims).length).toBeGreaterThan(9_000);
+    redeemFetch.mockResolvedValueOnce(redeemOk({ sub: "user-1", resource: AUD, jti: "nonce-1", claims }));
+    expect((await v.link.finish("c", cookieHeader)).claims).toEqual(claims);
+    redeemFetch.mockResolvedValueOnce(redeemOk({ sub: "user-1", resource: AUD, jti: "nonce-1", claims: { big: "x".repeat(70_000) } }));
+    expect(await reasonOf(v.link.finish("c", cookieHeader))).toBe("link_confirmation_failed");
+  });
+
   it("P0 rejects claims that are not a plain object", async () => {
     const v = createVerifier(config());
     const { cookieHeader } = await started(v);
@@ -190,7 +201,7 @@ describe("link.finish", () => {
       redeemOk({ sub: 1, resource: AUD, jti: "nonce-1" }),
       redeemOk("null"),
       redeemOk("[]"),
-      redeemOk({ sub: "user-1", resource: AUD, jti: "nonce-1", pad: "x".repeat(5000) }),
+      redeemOk({ sub: "user-1", resource: AUD, jti: "nonce-1", pad: "x".repeat(70_000) }),
       new Response(JSON.stringify({ sub: "user-1", resource: AUD, jti: "nonce-1" }), { status: 201 }),
     ];
     for (const res of bodies) {

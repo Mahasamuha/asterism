@@ -559,6 +559,12 @@ describe("link code misuse", () => {
       expect(await redeemWith({ released: [], shown: ["email"], lastKnownClaims: upstream })).toEqual({});
     });
 
+    it("omits a released claim whose value is over 4 KiB and keeps the others, with no 500", async () => {
+      const groups = Array.from({ length: 1000 }, (_, i) => `group-${i}`);
+      expect(JSON.stringify(groups).length).toBeGreaterThan(4096);
+      expect(await redeemWith({ released: ["email", "groups"], shown: ["email", "groups"], lastKnownClaims: { ...upstream, groups } })).toEqual({ email: "a@example.test" });
+    });
+
     it("is empty for a local-account user (no upstream claims)", async () => {
       expect(await redeemWith({ released: ["email"], shown: ["email"], lastKnownClaims: null })).toEqual({});
     });

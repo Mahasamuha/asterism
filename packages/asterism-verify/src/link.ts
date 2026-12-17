@@ -24,7 +24,9 @@ export interface LinkConfirmation {
   /** The link state's nonce. */
   jti: string;
   /** The link-state JWT this attempt started from. The return URL carries it; a module that
-   * finishes linking later (for example after a backend round-trip) keeps it to build that URL. */
+   * finishes linking later (for example after a backend round-trip) keeps it to build that URL.
+   * It is a bearer token, valid for up to 10 minutes: do not log it, and keep it no longer than the
+   * link attempt. */
   state: string;
   /** The URL to send the browser to when the module is done. `errorDescription` is only used
    * with outcome `error`. */
@@ -65,7 +67,8 @@ const INSECURE_COOKIE_NAME = "asterism-link";
 const COOKIE_MAX_AGE_S = 600;
 // Bounds the redeem request so a hung issuer can't hang the callback; same as the JWKS fetch.
 const FETCH_TIMEOUT_MS = 10_000;
-const MAX_REDEEM_BYTES = 4096;
+// Compared against text.length. Each released claim may be up to 4096 JSON chars, so leave room for several.
+const MAX_REDEEM_LENGTH = 65_536;
 // RFC 7636 §4.1: 32 random bytes, base64url, is 43 characters.
 const VERIFIER_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
@@ -132,7 +135,7 @@ export function createLinkHelper(config: VerifierConfig, verifyLinkState: (state
     let json: unknown;
     try {
       const text = await res.text();
-      if (text.length > MAX_REDEEM_BYTES) throw new Error("too large");
+      if (text.length > MAX_REDEEM_LENGTH) throw new Error("too large");
       json = JSON.parse(text);
     } catch {
       throw fail("Link redeem response is not valid JSON");

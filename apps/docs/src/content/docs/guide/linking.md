@@ -91,7 +91,7 @@ asterism cannot enforce any of this; the module is responsible for all of it:
 
 - Verify the state with `verifier.verifyLinkState(state)`: signature, `typ` `link-state+jwt`, `iss`, `resource` equal to your identifier and no `aud`, `sub`, `jti` and an unexpired `exp`.
 - Generate a PKCE S256 verifier per attempt (32 random bytes, base64url) and keep it in a `__Host-` `Secure` `HttpOnly` cookie. Never take the verifier from the URL or any other attacker-controllable input.
-- Redeem the code at `/oauth/link/redeem` with that verifier before doing anything else, and treat anything other than a 200 with `{ sub, resource, jti, claims }` as failure.
+- Redeem the code at `/oauth/link/redeem` with that verifier before doing anything else, and treat anything other than a 200 with string `sub`, `resource` and `jti` as failure. `claims`, if present, must be an object (an older issuer omits it; the helper treats that as `{}`).
 - Check that `resource` is your own identifier and that `sub` and `jti` equal the state's.
 - Clear the cookie when the code comes back, whether or not redemption succeeds.
 - Never store a link, or sign in to the backend on the user's behalf, before redemption has succeeded.
