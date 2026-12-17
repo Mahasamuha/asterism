@@ -315,8 +315,8 @@ export function createLinkHandlers(verifier: Verifier): LinkHandlers {
     async finish(req, res) {
       res.append("Set-Cookie", verifier.link.clearCookie);
       res.set("Cache-Control", "no-store");
-      const { sub, jti, returnUrl } = await verifier.link.finish(queryString(req, "code"), req.headers.cookie);
-      return { sub, jti, returnUrl };
+      const { sub, jti, state, claims, returnUrl } = await verifier.link.finish(queryString(req, "code"), req.headers.cookie);
+      return { sub, jti, state, claims, returnUrl };
     },
   };
 }

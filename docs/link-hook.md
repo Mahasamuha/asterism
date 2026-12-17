@@ -141,7 +141,8 @@ module and asterism.
    code=<code>&code_verifier=<verifier>
    ```
 
-   Success is `200 {"sub": "...", "resource": "...", "jti": "..."}`. Every failure
+   Success is `200 {"sub": "...", "resource": "...", "jti": "...", "claims": {...}}`
+   (`claims` is described below). Every failure
    is `400 {"error": "invalid_grant"}` with no detail: unknown, expired or
    already-used code, a wrong verifier, a malformed request, or a flow that is
    no longer waiting on the link step. There is no client authentication; the
@@ -152,8 +153,19 @@ module and asterism.
    The endpoint is rate limited like the other OAuth endpoints.
 4. The module checks that `resource` is its own resource identifier and that `sub`
    and `jti` equal the state's. Only then does it sign the user in to its
-   backend and store the link for `sub`.
+   backend and store the link for `sub`. It may use `claims` (for example
+   `email`) to find or create the matching backend account.
 5. The module redirects the browser to the return URL (below).
+
+`claims` holds the identity claims the user consented to release to this
+resource: the claims shown on this consent page that the operator's
+`--release-claims` for the resource still lists, with the values the first
+access token would carry (same source and same rules). It is `{}` when there
+are none, or when the user has no upstream claims (a local account). The
+claim names come from the operator's configuration, not from the module. This
+is not a new disclosure: the access token issued right after the link step
+carries the same claims. The module has no token yet at this point, which is
+why redeem returns them.
 
 Retries inside the module (a wrong backend password) happen after step 4, on
 the module's side. If the module needs to confirm again, it restarts from step
@@ -162,7 +174,7 @@ the module's side. If the module needs to confirm again, it restarts from step
 ### Use the helper
 
 `@mahasamuha/asterism-verify` does steps 1 to 3 and builds the return URL.
-`createLinkHandlers` wraps it for Express:
+`createLinkHandlers` wraps it for Express (`finish` also returns `claims`):
 
 ```ts
 const link = createLinkHandlers(verifier);
@@ -195,8 +207,9 @@ Asterism cannot enforce any of this. The module is responsible for all of it:
   `SameSite=Lax`, path `/`, no `Domain`. Never take the verifier from a URL or
   any other input the attacker can set.
 - Redeem the code at `/oauth/link/redeem` with that verifier before anything
-  else, and treat anything but a 200 with `{ sub, resource, jti }` as failure.
+  else, and treat anything but a 200 with `{ sub, resource, jti, claims }` as failure (`claims` is an object; `{}` if the issuer is older and omits it).
 - Check `resource` is your own identifier and `sub` and `jti` equal the state's.
+  Use `claims` only from this redeem response.
 - Clear the cookie when the code comes back, whether or not redemption works.
 - Never store a link, or sign in to your backend for the user, before
   redemption has succeeded.

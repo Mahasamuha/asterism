@@ -6,7 +6,7 @@ import { renderMessage } from "../pages.js";
 import { createLogger } from "../logger.js";
 import { resolveClient } from "../clients/cimd.js";
 import { lookupResourceServer, type ResourceServer } from "../resource-registry.js";
-import { groupsSatisfy, loadUserGroups } from "../identity/released-claims.js";
+import { consentedClaimNames, groupsSatisfy, loadUserGroups } from "../identity/released-claims.js";
 import { issueBoundCsrfToken, verifyBoundCsrfToken } from "../identity/csrf.js";
 import { config } from "../config.js";
 import { incrementCounter } from "../metrics.js";
@@ -410,8 +410,7 @@ async function finishApproval(res: Response, authRequest: FlowRequest, resourceS
     // on the request by the GET), and only those the registry still releases: a
     // claim added to the server since is not consented to. On top of any
     // already consented to.
-    const stillReleased = new Set(resourceServer.releaseClaims);
-    const shown = authRequest.shownClaims.filter((c) => stillReleased.has(c));
+    const shown = consentedClaimNames(authRequest.shownClaims, resourceServer.releaseClaims);
     const mergedClaims = Array.from(new Set([...(live?.releasedClaims ?? []), ...shown]));
     const grant = await tx.grant.upsert({
       where: { userId_clientId_resource: { userId: authRequest.subject, clientId: authRequest.clientId, resource: authRequest.resource } },

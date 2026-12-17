@@ -16,6 +16,7 @@ import { limitOauthEndpoint } from "../rate-limit.js";
 import { REQUEST_USED_MESSAGE, clientFormTargets, isDeviceFlow, isUsableFlow, loadFlow, loadFlowByNonce, renderErrorPage, requireFlowBrowser, type FlowRequest } from "./flow-browser.js";
 import { CODE_CHALLENGE_PATTERN, CODE_VERIFIER_PATTERN, s256Challenge } from "./pkce.js";
 import { OAuthError } from "./oauth-error.js";
+import { consentedClaimNames, loadReleasedClaims } from "../identity/released-claims.js";
 
 const log = createLogger("link");
 
@@ -261,9 +262,14 @@ export function createLinkRouter(hooks: LinkHooks): Router {
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return fail("code_verifier mismatch");
     if (!isUsableFlow(row) || !row.approvedAt || !row.linkNonce) return fail("flow no longer waiting on the link step");
 
+    // The claims the first access token will carry: shown on this consent and
+    // still released by the operator (what finishApproval records on the grant).
+    // Names only in the log; values never.
+    const names = consentedClaimNames(row.shownClaims, lookupResourceServer(row.resource)?.releaseClaims ?? []);
+    const claims = await loadReleasedClaims(row.subject, names);
     incrementCounter("link_total", { outcome: "redeemed" });
     log.info({ resource: row.resource }, "Link code redeemed");
-    res.status(200).json({ sub: row.subject, resource: row.resource, jti: row.linkNonce });
+    res.status(200).json({ sub: row.subject, resource: row.resource, jti: row.linkNonce, claims });
   });
 
   router.get("/oauth/link/return", async (req: Request, res: Response) => {
