@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { JwksCache } from "./jwks-cache.js";
-import { jwksOf, makeEs256Key, type TestKey } from "../../proxy/src/test-helpers/keys.js";
-import { startRouteServer, type Route, type RouteServer } from "../../proxy/src/test-helpers/servers.js";
+import { jwksOf, makeEs256Key, type TestKey } from "../../asterism/src/test-helpers/keys.js";
+import { startRouteServer, type Route, type RouteServer } from "../../asterism/src/test-helpers/servers.js";
 
 const T0 = Date.UTC(2030, 0, 1);
 const SEC = 1000;

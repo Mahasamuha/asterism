@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { SignJWT } from "jose";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { createVerifier, TokenValidationError, type TokenValidationReason, type Verifier, type VerifierConfig } from "./index.js";
-import { jwksOf, makeEs256Key, type TestKey } from "../../proxy/src/test-helpers/keys.js";
-import { startRouteServer, type RouteServer } from "../../proxy/src/test-helpers/servers.js";
+import { jwksOf, makeEs256Key, type TestKey } from "../../asterism/src/test-helpers/keys.js";
+import { startRouteServer, type RouteServer } from "../../asterism/src/test-helpers/servers.js";
 
 const NOW_MS = Date.UTC(2030, 0, 1, 12, 0, 0);
 const NOW = NOW_MS / 1000;

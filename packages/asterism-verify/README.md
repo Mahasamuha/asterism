@@ -1,13 +1,13 @@
 # @mahasamuha/asterism-verify
 
-Verifies JWT access tokens issued by [asterism-proxy](https://github.com/Mahasamuha/asterism-proxy) inside an MCP resource server. It does no database work and makes no network calls other than fetching the proxy's JWKS (and discovery document) and, only when you use `link.finish`, the account-linking flow's server-to-server `POST <issuer>/oauth/link/redeem`.
+Verifies JWT access tokens issued by [asterism](https://github.com/Mahasamuha/asterism) inside an MCP resource server. It does no database work and makes no network calls other than fetching asterism's JWKS (and discovery document) and, only when you use `link.finish`, the account-linking flow's server-to-server `POST <issuer>/oauth/link/redeem`.
 
-- Checks the signature against the proxy's JWKS. Keys are cached in memory, honoring `Cache-Control: max-age`, and refreshed on an unknown `kid`. If a refresh fails the cached keys are still used, so a proxy outage doesn't break tokens that were already issued, but only for `maxStaleMs` (default 24 hours) after the last successful fetch. Past that, `verify` throws `jwks_unavailable`, so a key removed after a compromise can't stay trusted indefinitely.
+- Checks the signature against asterism's JWKS. Keys are cached in memory, honoring `Cache-Control: max-age`, and refreshed on an unknown `kid`. If a refresh fails the cached keys are still used, so an asterism outage doesn't break tokens that were already issued, but only for `maxStaleMs` (default 24 hours) after the last successful fetch. Past that, `verify` throws `jwks_unavailable`, so a key removed after a compromise can't stay trusted indefinitely.
 - Requires an exact `iss`, and checks `exp` and `nbf`. `sub` must be a non-empty string, and an `iat` more than 60 seconds in the future is rejected as `not_yet_valid`.
 - With discovery, the discovery document's `issuer` must exactly equal the configured `issuer`. A `jwks_uri` (discovered or configured) must be `https:`; `http:` is accepted only for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) for development. Redirects are not followed, and responses are capped at 256 KB (JWKS) and 64 KB (discovery).
 - `aud` must be a **single string** equal to this server's identifier. Array audiences are rejected outright, so a token minted for one MCP server can't be replayed against another.
 - JWKS and discovery requests time out after 10 seconds. A signing key the issuer publishes but that can't be imported (for example one without `alg`) fails as `invalid_signature`.
-- The key's `alg` is the only algorithm accepted. A token whose header `typ` is something other than `at+jwt` (or `application/at+jwt`, case-insensitive) is rejected as `invalid_token_type`; a missing `typ` is accepted, since proxies before this release did not set it.
+- The key's `alg` is the only algorithm accepted. A token whose header `typ` is something other than `at+jwt` (or `application/at+jwt`, case-insensitive) is rejected as `invalid_token_type`; a missing `typ` is accepted, since earlier asterism releases did not set it.
 - Failures throw a typed `TokenValidationError` with a `reason`.
 - Optional Express helpers: bearer-auth middleware that emits RFC 9728 `WWW-Authenticate` challenges, and a protected-resource metadata handler.
 
@@ -25,7 +25,7 @@ Node 22 or later, ESM only. `express` is an optional peer dependency; you only n
 import { createVerifier, TokenValidationError } from "@mahasamuha/asterism-verify";
 
 const verifier = createVerifier({
-  issuer: "https://auth.example.com",        // the proxy's ISSUER_URL
+  issuer: "https://auth.example.com",        // asterism's ISSUER_URL
   audience: "https://files.example.com/mcp", // this server's registered resource identifier
   // jwksUri is optional; it defaults to discovery from the issuer
   // (RFC 8414: /.well-known/oauth-authorization-server, with the issuer's path appended if it has one)
@@ -55,7 +55,7 @@ const config = { issuer: "https://auth.example.com", audience: "https://files.ex
 const app = express();
 
 // RFC 9728 §3.1: served at /.well-known/oauth-protected-resource/mcp for this audience.
-// asterism won't register a server that declares no scopes; see https://mahasamuha.github.io/asterism-proxy/guide/scopes/
+// asterism won't register a server that declares no scopes; see https://mahasamuha.github.io/asterism/guide/scopes/
 app.get(protectedResourceMetadataPath(config.audience), protectedResourceMetadataHandler(config));
 
 // 401s carry WWW-Authenticate with resource_metadata pointing at the document above
@@ -68,19 +68,19 @@ On success the middleware sets `req.principal`; type the request as `Authenticat
 
 ## Documentation
 
-Full docs: https://mahasamuha.github.io/asterism-proxy/
+Full docs: https://mahasamuha.github.io/asterism/
 
-- [Verifying tokens](https://mahasamuha.github.io/asterism-proxy/guide/verifying/): configuration, the JWKS cache, identity claims, revocation and token lifetime.
-- [Express helpers](https://mahasamuha.github.io/asterism-proxy/guide/express/): bearer middleware, `requireScopes`, RFC 9728 metadata handlers.
-- [Scopes and step-up](https://mahasamuha.github.io/asterism-proxy/guide/scopes/): advertising scopes, `asterism_scopes`, `insufficient_scope`.
-- [Delegated tokens](https://mahasamuha.github.io/asterism-proxy/guide/delegated-tokens/): `allowedActors`, the `act` claim, the token-exchange actor contract.
-- [Linking accounts](https://mahasamuha.github.io/asterism-proxy/guide/linking/): the link hook from the module's side.
-- [Errors](https://mahasamuha.github.io/asterism-proxy/guide/errors/): every `TokenValidationReason` and what to return.
-- [API reference](https://mahasamuha.github.io/asterism-proxy/api/functions/createverifier/)
+- [Verifying tokens](https://mahasamuha.github.io/asterism/guide/verifying/): configuration, the JWKS cache, identity claims, revocation and token lifetime.
+- [Express helpers](https://mahasamuha.github.io/asterism/guide/express/): bearer middleware, `requireScopes`, RFC 9728 metadata handlers.
+- [Scopes and step-up](https://mahasamuha.github.io/asterism/guide/scopes/): advertising scopes, `asterism_scopes`, `insufficient_scope`.
+- [Delegated tokens](https://mahasamuha.github.io/asterism/guide/delegated-tokens/): `allowedActors`, the `act` claim, the token-exchange actor contract.
+- [Linking accounts](https://mahasamuha.github.io/asterism/guide/linking/): the link hook from the module's side.
+- [Errors](https://mahasamuha.github.io/asterism/guide/errors/): every `TokenValidationReason` and what to return.
+- [API reference](https://mahasamuha.github.io/asterism/api/functions/createverifier/)
 
 ## Account linking: what a module must enforce
 
-If you use account linking, asterism cannot enforce the safety of the flow for you. The `state` on your link URL is a bearer token, so never act on it alone: confirm the browser with the PKCE step (`createLinkHandlers` or `verifier.link` does this), and link nothing before the code has been redeemed. A `required` link policy only shapes the user's path through asterism, and the `linked` outcome is not authenticated, so your server must itself refuse users it has not linked. `insecureCookies` is for local development only. Details and the full list of requirements for modules that skip the helper: https://mahasamuha.github.io/asterism-proxy/guide/linking/
+If you use account linking, asterism cannot enforce the safety of the flow for you. The `state` on your link URL is a bearer token, so never act on it alone: confirm the browser with the PKCE step (`createLinkHandlers` or `verifier.link` does this), and link nothing before the code has been redeemed. A `required` link policy only shapes the user's path through asterism, and the `linked` outcome is not authenticated, so your server must itself refuse users it has not linked. `insecureCookies` is for local development only. Details and the full list of requirements for modules that skip the helper: https://mahasamuha.github.io/asterism/guide/linking/
 
 ## License
 

@@ -3,7 +3,7 @@ title: Delegated tokens
 description: Accept RFC 8693 token-exchange tokens with allowedActors, and read the acting client from principal.actor.
 ---
 
-A proxying MCP server (an actor, for example a module in front of another service) cannot forward the user's token to an upstream: the token is addressed to the actor, not to the upstream. asterism implements RFC 8693 token exchange so the actor can obtain a token for the upstream instead. If your server is that upstream, this page is for you. The actor's side, and the operator setup, are in [docs/token-exchange.md](https://github.com/Mahasamuha/asterism-proxy/blob/main/docs/token-exchange.md).
+A proxying MCP server (an actor, for example a module in front of another service) cannot forward the user's token to an upstream: the token is addressed to the actor, not to the upstream. asterism implements RFC 8693 token exchange so the actor can obtain a token for the upstream instead. If your server is that upstream, this page is for you. The actor's side, and the operator setup, are in [docs/token-exchange.md](https://github.com/Mahasamuha/asterism/blob/main/docs/token-exchange.md).
 
 An exchanged token has the same `sub` as the user's token and the user's original `client_id`, plus an `act` claim naming the actor: `act: { "sub": "<actor client id>" }`. It lives at most 5 minutes and has no refresh token.
 

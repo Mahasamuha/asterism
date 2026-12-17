@@ -52,7 +52,7 @@ jobs:
       - run: pnpm audit --prod --audit-level=high
 
       # generate never connects; a placeholder URL satisfies prisma.config.ts.
-      - run: pnpm --filter @mcp-auth/proxy exec prisma generate
+      - run: pnpm --filter @mahasamuha/asterism exec prisma generate
         env:
           DATABASE_URL: postgresql://build:build@localhost:5432/build
 
@@ -92,7 +92,12 @@ jobs:
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: mahasamuha/asterism-proxy
+          # mahasamuha/asterism-proxy is the old image name, pushed as a transition
+          # alias so existing deployments keep pulling. Remove it once they have
+          # switched to mahasamuha/asterism.
+          images: |
+            mahasamuha/asterism
+            mahasamuha/asterism-proxy
           flavor: latest=false
           tags: |
             type=ref,event=branch
@@ -105,7 +110,7 @@ jobs:
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          file: packages/proxy/Dockerfile
+          file: packages/asterism/Dockerfile
           platforms: linux/amd64
           push: ${{ env.PUSH == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}

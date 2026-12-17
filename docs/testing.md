@@ -1,6 +1,6 @@
 # Testing
 
-The repo uses vitest, configured once at the root in `vitest.config.ts`. Test files sit next to the code they cover, as `*.test.ts`. They are excluded from `dist/`, from the `@mahasamuha/asterism-verify` npm tarball and from the proxy Docker image.
+The repo uses vitest, configured once at the root in `vitest.config.ts`. Test files sit next to the code they cover, as `*.test.ts`. They are excluded from `dist/`, from the `@mahasamuha/asterism-verify` npm tarball and from the asterism Docker image.
 
 | Command | Runs |
 |---|---|
@@ -18,7 +18,7 @@ Integration tests cover what mocks can't prove:
 - the single-active-signing-key partial index;
 - the cleanup job;
 - the CLIs;
-- the two end-to-end flows in `packages/proxy/src/e2e.int.test.ts`.
+- the two end-to-end flows in `packages/asterism/src/e2e.int.test.ts`.
 
 **Database.**
 - **Which database:** by default the tests use `mcp_auth_test` on the compose Postgres (`docker compose up -d postgres`), with `POSTGRES_USER` and `POSTGRES_PASSWORD` taken from `.env`. Set `TEST_DATABASE_URL` to use a different one.
@@ -28,7 +28,7 @@ Integration tests cover what mocks can't prove:
 - **Drift:** if an already-applied migration was edited or deleted during development, `migrate deploy` fails with a drift error. Rebuild the test database once from your own shell:
 
   ```sh
-  cd packages/proxy && DATABASE_URL='postgresql://…/mcp_auth_test' pnpm exec prisma migrate reset
+  cd packages/asterism && DATABASE_URL='postgresql://…/mcp_auth_test' pnpm exec prisma migrate reset
   ```
 
   Prisma blocks `migrate reset` when an AI agent runs it, which is why the automated setup never resets.
@@ -37,7 +37,7 @@ Integration files run one at a time (`fileParallelism: false`), because they sha
 
 ## Helpers
 
-`packages/proxy/src/test-helpers/` contains:
+`packages/asterism/src/test-helpers/` contains:
 - the fixed test env;
 - `startApp()`;
 - `truncateAll()`;

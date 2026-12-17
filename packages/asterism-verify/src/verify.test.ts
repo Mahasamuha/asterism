@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SignJWT, type JWK } from "jose";
 import { createVerifier, TokenValidationError, type TokenValidationReason, type VerifierConfig } from "./index.js";
-import { jwksOf, makeEs256Key, makeRs256Key, type TestKey } from "../../proxy/src/test-helpers/keys.js";
-import { startRouteServer, type RouteServer } from "../../proxy/src/test-helpers/servers.js";
+import { jwksOf, makeEs256Key, makeRs256Key, type TestKey } from "../../asterism/src/test-helpers/keys.js";
+import { startRouteServer, type RouteServer } from "../../asterism/src/test-helpers/servers.js";
 
 const NOW_MS = Date.UTC(2030, 0, 1, 12, 0, 0);
 const NOW = NOW_MS / 1000;

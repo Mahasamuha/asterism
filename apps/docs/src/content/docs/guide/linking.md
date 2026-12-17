@@ -3,7 +3,7 @@ title: Linking accounts
 description: The module side of asterism's account-linking hook (start, finish, PKCE confirmation) and what a module must enforce itself.
 ---
 
-A module often needs the asterism user tied to an account in its own backend before it can do anything useful. The link hook lets it do that during the Connect flow. The module owns linking: its own page, its own backend credentials, its own retries. asterism owns the redirect around it. The full protocol, operator approval and policy are in [docs/link-hook.md](https://github.com/Mahasamuha/asterism-proxy/blob/main/docs/link-hook.md); this page covers what a module author does with this library.
+A module often needs the asterism user tied to an account in its own backend before it can do anything useful. The link hook lets it do that during the Connect flow. The module owns linking: its own page, its own backend credentials, its own retries. asterism owns the redirect around it. The full protocol, operator approval and policy are in [docs/link-hook.md](https://github.com/Mahasamuha/asterism/blob/main/docs/link-hook.md); this page covers what a module author does with this library.
 
 ## Publish a link URL
 
@@ -33,7 +33,7 @@ So the module must first prove that the browser in front of it is the one asteri
 3. The module reads and clears its cookie, then POSTs `code` and `code_verifier` to `<issuer>/oauth/link/redeem`. A 200 returns `{ sub, resource, jti }`; the module checks that `resource` is its own identifier and that `sub` and `jti` match the state.
 4. Only then does the module run its backend sign-in and store the link for `sub`. Afterwards it redirects to `<issuer>/oauth/link/return?state=<original JWT>&outcome=linked|cancelled|error[&error_description=...]`.
 
-`verifier.link` does steps 1 to 3 and builds the step 4 URL. [`createLinkHandlers`](/asterism-proxy/api/functions/createlinkhandlers/) wraps it for Express.
+`verifier.link` does steps 1 to 3 and builds the step 4 URL. [`createLinkHandlers`](/asterism/api/functions/createlinkhandlers/) wraps it for Express.
 
 ## With Express
 
@@ -65,7 +65,7 @@ app.get("/asterism/link", async (req, res) => {
 - `returnUrl(outcome, errorDescription?)` builds the return URL. `outcome` is `"linked"`, `"cancelled"` or `"error"`; `errorDescription` is used only with `"error"`. Use `returnUrl("cancelled")` if the user backs out in your UI. asterism writes `error_description` to its logs and never shows it to the user.
 - If the user is already linked, still run the confirmation, then return `linked` straight away.
 
-`start` and `finish` throw `TokenValidationError` on any failure. See [Errors](/asterism-proxy/guide/errors/#link-reasons). Render your own error page and do not link.
+`start` and `finish` throw `TokenValidationError` on any failure. See [Errors](/asterism/guide/errors/#link-reasons). Render your own error page and do not link.
 
 ## Without Express
 
@@ -75,7 +75,7 @@ Call the helper directly:
 - `verifier.link.finish(code, cookieHeader)` returns `{ sub, jti, returnUrl, clearCookie }`. `cookieHeader` is the request's `Cookie` header. Send `clearCookie` as a `Set-Cookie` header.
 - `verifier.link.clearCookie` is the same deleting value, for clearing the cookie even when `finish` fails.
 
-See [`LinkHelper`](/asterism-proxy/api/interfaces/linkhelper/).
+See [`LinkHelper`](/asterism/api/interfaces/linkhelper/).
 
 ## The cookie
 

@@ -3,7 +3,7 @@ title: Errors
 description: TokenValidationError and every TokenValidationReason, with what each means and what to return to the client.
 ---
 
-Everything this library rejects throws [`TokenValidationError`](/asterism-proxy/api/classes/tokenvalidationerror/), with a machine-readable `reason` of type [`TokenValidationReason`](/asterism-proxy/api/type-aliases/tokenvalidationreason/).
+Everything this library rejects throws [`TokenValidationError`](/asterism/api/classes/tokenvalidationerror/), with a machine-readable `reason` of type [`TokenValidationReason`](/asterism/api/type-aliases/tokenvalidationreason/).
 
 ```ts
 try {
@@ -20,9 +20,9 @@ Configuration mistakes are different: `createVerifier`, `requireScopes`, `sendIn
 
 ## What to return
 
-- For every reason except `jwks_unavailable`: **401** with `WWW-Authenticate: Bearer ..., error="invalid_token"`. The token is bad, and the client should get a new one. The [Express middleware](/asterism-proxy/guide/express/#bearer-middleware) does this for you.
+- For every reason except `jwks_unavailable`: **401** with `WWW-Authenticate: Bearer ..., error="invalid_token"`. The token is bad, and the client should get a new one. The [Express middleware](/asterism/guide/express/#bearer-middleware) does this for you.
 - For `jwks_unavailable`: **503** with `Retry-After`, and no challenge. The token was not shown to be bad, and re-authenticating will not help. The middleware sends `Retry-After: 30`.
-- For a missing scope, which is not a validation error: 403 `insufficient_scope`. See [Scopes and step-up](/asterism-proxy/guide/scopes/#step-up-and-insufficient_scope).
+- For a missing scope, which is not a validation error: 403 `insufficient_scope`. See [Scopes and step-up](/asterism/guide/scopes/#step-up-and-insufficient_scope).
 
 ## Reasons from `verify`
 
@@ -39,7 +39,7 @@ Configuration mistakes are different: `createVerifier`, `requireScopes`, `sendIn
 | `expired` | `exp` is in the past. |
 | `not_yet_valid` | `nbf` is in the future, or `iat` is more than 60 seconds in the future. |
 | `missing_claims` | A required claim is missing or has the wrong type: `sub` (non-empty string), `client_id` (string), `exp` (number), or `iat` that is not a number. Also used for any other claim check the JWT library fails. |
-| `actor_not_allowed` | The token has an `act` claim and the actor is not in `allowedActors`, `allowedActors` is empty, or `act` is malformed. See [Delegated tokens](/asterism-proxy/guide/delegated-tokens/). |
+| `actor_not_allowed` | The token has an `act` claim and the actor is not in `allowedActors`, `allowedActors` is empty, or `act` is malformed. See [Delegated tokens](/asterism/guide/delegated-tokens/). |
 
 ## Link reasons
 

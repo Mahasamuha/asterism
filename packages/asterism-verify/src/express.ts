@@ -38,7 +38,7 @@ export interface ProtectedResourceMetadataOptions {
    * scopes (e.g. `admin`) out. */
   scopesSupported?: string[];
   /** Adds `offline_access` to `scopes_supported`, so clients that request exactly what is listed
-   * there (Claude.ai) ask for it and asterism issues them refresh tokens. It is the proxy's own
+   * there (Claude.ai) ask for it and asterism issues them refresh tokens. It is asterism's own
    * scope, not this server's, so it never appears in `asterism_scopes`. */
   offlineAccess?: boolean;
   /** Emitted as `link_url`: where asterism sends users after consent to link their account in
@@ -53,7 +53,7 @@ const MAX_SCOPES = 50;
 const MAX_LINK_URL = 2048;
 const MAX_DESCRIPTION = 300;
 const MAX_RESOURCE_NAME = 200;
-/** The proxy's protocol scopes; a server must not declare them as its own. */
+/** asterism's protocol scopes; a server must not declare them as its own. */
 const RESERVED_SCOPES = new Set(["offline_access", "openid"]);
 
 const WELL_KNOWN_PRS = "/.well-known/oauth-protected-resource";
@@ -73,7 +73,7 @@ export function protectedResourceMetadataUrl(audience: string): string {
   return `${new URL(audience).origin}${protectedResourceMetadataPath(audience)}`;
 }
 
-/** RFC 6749 §3.3 scope-token: one or more of %x21 / %x23-5B / %x5D-7E. The proxy validates
+/** RFC 6749 §3.3 scope-token: one or more of %x21 / %x23-5B / %x5D-7E. asterism validates
  * scope names with the same grammar (resource-servers/metadata.ts), so metadata that passes here
  * is not refused at fetch time. Scope strings are also written into a quoted header parameter
  * and a space-separated list; this grammar excludes whitespace, `"` and `\` for that reason. */
@@ -81,7 +81,7 @@ const SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
 
 /** Text shown to a user at consent: no control (Cc) or format (Cf: bidi overrides, zero-width)
  * characters and no line or paragraph separators, which could hide or reorder what it says.
- * Same pattern as the proxy's. */
+ * Same pattern as asterism's. */
 const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 
 /** Throws on the first scope that is not an RFC 6749 scope-token (this includes the empty string). */
@@ -199,9 +199,9 @@ export function buildProtectedResourceMetadata(config: VerifierConfig, options: 
   if (scopes && scopesSupported) throw new Error("Pass either scopes or scopesSupported, not both");
   if (scopesSupported) {
     assertValidScopes(scopesSupported);
-    // The proxy refuses these when it fetches the document, so fail here instead.
+    // asterism refuses these when it fetches the document, so fail here instead.
     if (scopesSupported.length > MAX_SCOPES) throw new Error(`Too many scopesSupported: at most ${MAX_SCOPES}`);
-    if (scopesSupported.includes("openid")) throw new Error(`Scope "openid" is reserved for the proxy and cannot be listed`);
+    if (scopesSupported.includes("openid")) throw new Error(`Scope "openid" is reserved for asterism and cannot be listed`);
     if (new Set(scopesSupported).size !== scopesSupported.length) throw new Error("Duplicate entry in scopesSupported");
   }
   if (scopes) {
@@ -210,7 +210,7 @@ export function buildProtectedResourceMetadata(config: VerifierConfig, options: 
     const seen = new Set<string>();
     for (const { name, description } of scopes) {
       if (RESERVED_SCOPES.has(name)) {
-        throw new Error(`Scope ${JSON.stringify(name)} is reserved for the proxy and cannot be declared${name === "offline_access" ? "; use offlineAccess: true to advertise it" : ""}`);
+        throw new Error(`Scope ${JSON.stringify(name)} is reserved for asterism and cannot be declared${name === "offline_access" ? "; use offlineAccess: true to advertise it" : ""}`);
       }
       if (seen.has(name)) throw new Error(`Duplicate scope ${JSON.stringify(name)}`);
       seen.add(name);

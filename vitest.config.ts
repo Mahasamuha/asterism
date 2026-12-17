@@ -1,7 +1,7 @@
 import { defineConfig } from "vitest/config";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { testEnv } from "./packages/proxy/src/test-helpers/env.js";
+import { testEnv } from "./packages/asterism/src/test-helpers/env.js";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 
@@ -9,7 +9,7 @@ const root = fileURLToPath(new URL(".", import.meta.url));
 // depending on .env (which has no COOKIE_SECRET). Integration hits the
 // `mcp_auth_test` database; unit tests mock ./db.js and never connect.
 const env = testEnv();
-const setupFiles = ["./packages/proxy/src/test-helpers/reset-rate-limits.ts"];
+const setupFiles = ["./packages/asterism/src/test-helpers/reset-rate-limits.ts"];
 
 export default defineConfig({
   resolve: {
@@ -41,7 +41,7 @@ export default defineConfig({
           setupFiles,
           // One shared database: files must not run concurrently.
           fileParallelism: false,
-          globalSetup: ["./packages/proxy/src/test-helpers/global-setup.ts"],
+          globalSetup: ["./packages/asterism/src/test-helpers/global-setup.ts"],
           testTimeout: 30_000,
           hookTimeout: 60_000,
         },

@@ -1,9 +1,9 @@
-# asterism-proxy
+# asterism
 
-An OAuth 2.1 Authorization Server that several [MCP](https://modelcontextprotocol.io) servers can share. It identifies clients with **Client ID Metadata Documents (CIMD)**, binds every token to **exactly one MCP server**, and issues **JWT access tokens**. Each MCP server verifies those tokens locally against the proxy's JWKS, with no per-request call back to the proxy.
+An OAuth 2.1 Authorization Server that several [MCP](https://modelcontextprotocol.io) servers can share. It identifies clients with **Client ID Metadata Documents (CIMD)**, binds every token to **exactly one MCP server**, and issues **JWT access tokens**. Each MCP server verifies those tokens locally against asterism's JWKS, with no per-request call back to it.
 
 ```
-MCP client ──OAuth 2.1──▶ asterism-proxy (AS) ──┬─OIDC──▶ upstream IdP (e.g. Authentik)
+MCP client ──OAuth 2.1──▶ asterism (AS) ────────┬─OIDC──▶ upstream IdP (e.g. Authentik)
                                 │               └─local──▶ built-in accounts (opt-in)
                                 │
                                 │ JWT, aud = exactly one MCP server
@@ -17,14 +17,14 @@ It was extracted from the authorization server in [Constellation](https://github
 
 | Package | What it is |
 |---|---|
-| [`packages/proxy`](packages/proxy) | The authorization server. Express 5, Prisma 7 and PostgreSQL, shipped as a Docker image. |
-| [`packages/asterism-verify`](packages/asterism-verify) | [`@mahasamuha/asterism-verify`](https://www.npmjs.com/package/@mahasamuha/asterism-verify): the small library an MCP server uses to verify the proxy's tokens. It also provides Express helpers for RFC 9728 discovery. |
+| [`packages/asterism`](packages/asterism) | The authorization server. Express 5, Prisma 7 and PostgreSQL, shipped as a Docker image. |
+| [`packages/asterism-verify`](packages/asterism-verify) | [`@mahasamuha/asterism-verify`](https://www.npmjs.com/package/@mahasamuha/asterism-verify): the small library an MCP server uses to verify asterism's tokens. It also provides Express helpers for RFC 9728 discovery. |
 
 ## Features
 
 - **CIMD client identity.**
   - A client's `client_id` is an HTTPS URL serving its metadata.
-  - The proxy fetches that URL through a hardened outbound fetcher: IANA special-use addresses are blocked, the connection is pinned to the validated IP, redirects are refused, and responses are capped at 5 KB.
+  - asterism fetches that URL through a hardened outbound fetcher: IANA special-use addresses are blocked, the connection is pinned to the validated IP, redirects are refused, and responses are capped at 5 KB.
   - `client_id` URLs must be canonical.
   - The cache respects `Cache-Control`.
   - A trust policy marks clients as allowlisted, domain-verified or unverified.
@@ -59,20 +59,20 @@ cp .env.example .env
 # or set ENABLE_OIDC=false and ENABLE_LOCAL_ACCOUNTS=true for a local-only setup.
 
 docker compose up -d postgres
-pnpm --filter @mcp-auth/proxy db:generate
-pnpm --filter @mcp-auth/proxy exec prisma migrate deploy
+pnpm --filter @mahasamuha/asterism db:generate
+pnpm --filter @mahasamuha/asterism exec prisma migrate deploy
 pnpm dev            # http://localhost:3000, discovery at /.well-known/oauth-authorization-server
 ```
 
 With local accounts enabled, open `/setup` once to create the first account.
 
-Approve your MCP servers with `asterism-cli resource-server approve <identifier>` (in development: `pnpm --filter @mcp-auth/proxy resource-server approve <identifier>`). Each server describes its own scopes in its RFC 9728 metadata; see "Resource servers" in [docs/deployment.md](docs/deployment.md#resource-servers). An unapproved `resource` is always refused with `invalid_target`.
+Approve your MCP servers with `asterism-cli resource-server approve <identifier>` (in development: `pnpm --filter @mahasamuha/asterism resource-server approve <identifier>`). Each server describes its own scopes in its RFC 9728 metadata; see "Resource servers" in [docs/deployment.md](docs/deployment.md#resource-servers). An unapproved `resource` is always refused with `invalid_target`.
 
-The full stack, proxy plus Postgres, runs with `docker compose up -d`. In production, run the proxy behind your ingress and set `TRUST_PROXY`. Read [docs/deployment.md](docs/deployment.md) before exposing it: it covers the reverse proxy, TLS, the upstream IdP, first-run setup, resource servers, the admin UI and the published image.
+The full stack, asterism plus Postgres, runs with `docker compose up -d`. In production, run asterism behind your ingress and set `TRUST_PROXY`. Read [docs/deployment.md](docs/deployment.md) before exposing it: it covers the reverse proxy, TLS, the upstream IdP, first-run setup, resource servers, the admin UI and the published image.
 
 ## Configuration
 
-Settings are environment variables, validated at startup. The proxy refuses to start with a readable message if anything is wrong. `.env.example` documents them all.
+Settings are environment variables, validated at startup. asterism refuses to start with a readable message if anything is wrong. `.env.example` documents them all.
 
 | Variable | Notes |
 |---|---|
@@ -107,21 +107,21 @@ See the [package README](packages/asterism-verify/README.md) for the Express mid
 ## Operations
 
 ```sh
-pnpm --filter @mcp-auth/proxy rotate-signing-key
-pnpm --filter @mcp-auth/proxy local-user add <username>       # also: deactivate, list, set-admin
-pnpm --filter @mcp-auth/proxy deny-client add <client_id|domain> [--reason …]   # also: remove, list
-pnpm --filter @mcp-auth/proxy resource-server approve <identifier>   # also: list, show, set, policy, refresh, accept, remove
+pnpm --filter @mahasamuha/asterism rotate-signing-key
+pnpm --filter @mahasamuha/asterism local-user add <username>       # also: deactivate, list, set-admin
+pnpm --filter @mahasamuha/asterism deny-client add <client_id|domain> [--reason …]   # also: remove, list
+pnpm --filter @mahasamuha/asterism resource-server approve <identifier>   # also: list, show, set, policy, refresh, accept, remove
 ```
 
-Inside the container, use `asterism-cli` with the same subcommands, for example `docker compose exec asterism-proxy asterism-cli deny-client list`. `asterism-cli help` prints every command with its flags. `local-user add` prompts for the password; to pipe it in instead, use `docker compose exec -T`.
+Inside the container, use `asterism-cli` with the same subcommands, for example `docker compose exec asterism asterism-cli deny-client list`. `asterism-cli help` prints every command with its flags. `local-user add` prompts for the password; to pipe it in instead, use `docker compose exec -T`.
 
 Further reading:
-- [docs/deployment.md](docs/deployment.md): deploying and operating the proxy (reverse proxy, TLS, OIDC, resource servers, admin UI, logs, the published image).
+- [docs/deployment.md](docs/deployment.md): deploying and operating asterism (reverse proxy, TLS, OIDC, resource servers, admin UI, logs, the published image).
 - [docs/key-rotation.md](docs/key-rotation.md): the signing-key rotation runbook.
 - [docs/token-exchange.md](docs/token-exchange.md): on-behalf-of token exchange for proxying MCP servers (actors, policies, the actor contract).
 - [docs/link-hook.md](docs/link-hook.md): account linking during Connect (the `link_url` contract for modules, operator approval and policy, logs and request references).
 - [docs/testing.md](docs/testing.md): running the test suite.
-- [asterism-verify docs site](https://mahasamuha.github.io/asterism-proxy/): guide and API reference for `@mahasamuha/asterism-verify` (source in `apps/docs`).
+- [asterism-verify docs site](https://mahasamuha.github.io/asterism/): guide and API reference for `@mahasamuha/asterism-verify` (source in `apps/docs`).
 
 ## Development
 
@@ -135,7 +135,7 @@ CI runs all of these on pushes and pull requests to `main`. `PLAN.md` holds the 
 
 ## Status
 
-The proxy implements the full plan apart from Dynamic Client Registration, which is deferred deliberately. The next step is the end-to-end rollout to Constellation (PLAN §9). It is built for a single-instance, self-hosted deployment.
+asterism implements the full plan apart from Dynamic Client Registration, which is deferred deliberately. The next step is the end-to-end rollout to Constellation (PLAN §9). It is built for a single-instance, self-hosted deployment.
 
 ## License
 
