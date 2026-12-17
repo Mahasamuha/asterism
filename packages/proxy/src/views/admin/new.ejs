@@ -7,7 +7,7 @@
       <label for="identifier">Identifier</label>
       <input id="identifier" name="identifier" type="text" value="<%= identifier %>" placeholder="https://mcp.example.com/mcp" required>
       <label class="inline"><input type="checkbox" name="internal"<%= internal ? ' checked' : '' %>> Internal: allow private-network addresses for this server</label>
-      <div class="actions"><button type="submit">fetch metadata</button></div>
+      <div class="actions"><button class="maha-focus maha-button" type="submit">fetch metadata</button></div>
     </form>
     <% if (preview) { %>
     <div class="card">
@@ -46,7 +46,7 @@
       <label for="release_claims">Release claims (comma-separated; leave empty to release none)</label>
       <input id="release_claims" name="release_claims" type="text" placeholder="groups, preferred_username">
       <p class="muted">Approving <code><%= identifier %></code><%= internal ? ' as an internal server' : '' %>.</p>
-      <div class="actions"><button type="submit">approve →</button></div>
+      <div class="actions"><button class="maha-focus maha-button" type="submit">approve →</button></div>
     </form>
     <% } %>
 <%- include('_foot') %>

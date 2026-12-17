@@ -7,7 +7,7 @@
       <p class="muted">A client id entry blocks only that exact URL; the same host can publish others (for example with a different query string). To block a hostile host, enter its domain.</p>
       <label for="reason">Reason (optional)</label>
       <input id="reason" name="reason" type="text" value="<%= reason %>" maxlength="500">
-      <div class="actions"><button type="submit">review →</button></div>
+      <div class="actions"><button class="maha-focus maha-button" type="submit">review →</button></div>
     </form>
     <% if (denied.length === 0) { %>
     <%- include('../partials/empty', { title: 'No clients are denied', text: 'Add a client id or domain above to block it.' }) %>
@@ -26,7 +26,7 @@
             <form method="POST" action="/admin/clients/remove">
               <input type="hidden" name="csrf_token" value="<%= csrfToken %>">
               <input type="hidden" name="value" value="<%= d.value %>">
-              <button type="submit" class="ghost">remove</button>
+              <button class="maha-focus maha-button maha-button--ghost" type="submit">remove</button>
             </form>
           </td>
         </tr>

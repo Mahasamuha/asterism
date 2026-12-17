@@ -13,7 +13,7 @@
       <textarea id="redirect_uris" name="redirect_uris" rows="4" required><%= form.redirectUris %></textarea>
       <p class="muted">An http redirect URI on localhost, 127.0.0.1 or [::1] matches any port on that same host (RFC 8252), so for Lumo <code>http://127.0.0.1:9876/callback</code> alone is enough. Redirect URIs must be https or http loopback; custom schemes are not accepted. These clients cannot use the device flow.</p>
       <p class="muted">Saving does not revoke existing grants. To cut off a client, remove it.</p>
-      <div class="actions"><button type="submit">save</button></div>
+      <div class="actions"><button class="maha-focus maha-button" type="submit">save</button></div>
     </form>
-    <div class="actions"><a class="ghost" href="/admin/registered-clients/<%= encodeURIComponent(c.clientId) %>/remove">remove this client…</a></div>
+    <div class="actions"><a class="maha-focus maha-button maha-button--ghost" href="/admin/registered-clients/<%= encodeURIComponent(c.clientId) %>/remove">remove this client…</a></div>
 <%- include('_foot') %>

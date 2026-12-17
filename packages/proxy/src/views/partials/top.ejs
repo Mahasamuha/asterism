@@ -14,30 +14,33 @@
    var _heading = typeof heading === "undefined" ? title : heading;
    var _home = typeof home !== "undefined" ? home : null; -%>
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-color-scheme="auto">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title><%= title %> · <%= _product %></title>
-  <link rel="icon" href="/assets/brand/mahasamuha-mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/assets/mahasamuha.css">
+  <link rel="icon" href="/assets/theme/assets/logos/mahasamuha-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/theme/theme.css">
+  <link rel="stylesheet" href="/assets/asterism.css">
 </head>
 <body>
-  <header class="site-nav">
-    <<%= _home ? "a" : "div" %> class="lockup"<% if (_home) { %> href="<%= _home %>"<% } %>>
-      <picture>
-        <source srcset="/assets/brand/mahasamuha-mark-dark.svg" media="(prefers-color-scheme: dark)">
-        <img src="/assets/brand/mahasamuha-mark.svg" width="32" height="32" alt="">
-      </picture>
-      <span class="wordmark">mahasamuha</span>
-      <span class="eyebrow product"><%= _product %></span>
-    </<%= _home ? "a" : "div" %>>
+  <header class="maha-site-nav">
+    <div class="maha-site-nav__brand">
+      <<%= _home ? "a" : "div" %> class="maha-lockup"<% if (_home) { %> href="<%= _home %>"<% } %>>
+        <picture>
+          <source srcset="/assets/theme/assets/logos/mahasamuha-mark-dark.svg" media="(prefers-color-scheme: dark)">
+          <img src="/assets/theme/assets/logos/mahasamuha-mark.svg" width="32" height="32" alt="">
+        </picture>
+        <span class="maha-wordmark">mahasamuha</span>
+        <span class="eyebrow product"><%= _product %></span>
+      </<%= _home ? "a" : "div" %>>
+    </div>
     <% if (_links.length) { %>
-    <nav class="links" aria-label="<%= _product %>">
+    <nav class="maha-site-nav__links" aria-label="<%= _product %>">
       <% _links.forEach(function (l) { %>
-        <% if (l.form) { %><form method="POST" action="<%= l.form.action %>"><input type="hidden" name="csrf_token" value="<%= l.form.csrfToken %>"><button type="submit"><%= l.label %></button></form>
-        <% } else { %><a href="<%= l.href %>"<%- l.current ? ' aria-current="page"' : '' %>><%= l.label %></a><% } %>
+        <% if (l.form) { %><form method="POST" action="<%= l.form.action %>"><input type="hidden" name="csrf_token" value="<%= l.form.csrfToken %>"><button type="submit" class="maha-focus maha-site-nav__link"><%= l.label %></button></form>
+        <% } else { %><a class="maha-focus maha-site-nav__link" href="<%= l.href %>"<%- l.current ? ' aria-current="page"' : '' %>><%= l.label %></a><% } %>
       <% }); %>
     </nav>
     <% } %>

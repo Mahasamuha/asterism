@@ -24,7 +24,7 @@
       <form method="POST" action="/admin/resource-servers/<%= s.id %>/accept-metadata">
         <input type="hidden" name="csrf_token" value="<%= csrfToken %>">
         <input type="hidden" name="fingerprint" value="<%= s.pending.fingerprint %>">
-        <div class="actions"><button type="submit">accept these changes</button></div>
+        <div class="actions"><button class="maha-focus maha-button" type="submit">accept these changes</button></div>
       </form>
     </div>
     <% } %>
@@ -36,7 +36,7 @@
       <% if (s.lastFetchError && !s.stale) { %><%- include('../partials/banner', { status: 'warning', title: 'The last metadata fetch failed', text: 'The previous snapshot is still in use: ' + s.lastFetchError }) %><% } %>
       <form method="POST" action="/admin/resource-servers/<%= s.id %>/refresh">
         <input type="hidden" name="csrf_token" value="<%= csrfToken %>">
-        <button type="submit" class="ghost">refresh metadata now ↻</button>
+        <button class="maha-focus maha-button maha-button--ghost" type="submit">refresh metadata now ↻</button>
       </form>
     </div>
 
@@ -50,7 +50,7 @@
         <label class="inline"><input type="checkbox" name="enabled"<%= s.enabled ? ' checked' : '' %>> Enabled</label>
         <label class="inline"><input type="checkbox" name="internal"<%= s.internal ? ' checked' : '' %>> Internal (private-network addresses allowed)</label>
       </div>
-      <div class="actions"><button type="submit">save</button></div>
+      <div class="actions"><button class="maha-focus maha-button" type="submit">save</button></div>
     </form>
 
     <%# Collapsed unless this server uses linking or the form came back with changes: most servers never link. %>
@@ -70,7 +70,7 @@
         <option value="optional"<%= linkForm.linkPolicy === 'optional' ? ' selected' : '' %>>optional (the user may continue without linking)</option>
         <option value="required"<%= linkForm.linkPolicy === 'required' ? ' selected' : '' %>>required (the user must link to get a code)</option>
       </select>
-      <div class="actions"><button type="submit">save link settings</button></div>
+      <div class="actions"><button class="maha-focus maha-button" type="submit">save link settings</button></div>
     </form>
     </details>
 
@@ -94,7 +94,7 @@
       <input id="groups-<%= sc.name %>" name="require_groups" type="text" value="<%= sc.requireGroups.join(', ') %>">
       <label for="desc-<%= sc.name %>">Description override (shown on consent; empty uses the declared text)</label>
       <input id="desc-<%= sc.name %>" name="description" type="text" value="<%= sc.descriptionOverride || '' %>" maxlength="500">
-      <div class="actions"><button type="submit">save scope</button></div>
+      <div class="actions"><button class="maha-focus maha-button" type="submit">save scope</button></div>
     </form>
     <% }); %>
     <% if (s.undeclaredPolicies.length > 0) { %>
@@ -130,8 +130,8 @@
       <label for="ps-<%= p.id %>">Scopes (space-separated)</label>
       <input id="ps-<%= p.id %>" name="scopes" type="text" value="<%= edit ? edit.scopes : p.scopes.join(' ') %>" required>
       <div class="actions">
-        <button type="submit">save policy</button>
-        <a class="ghost" href="/admin/resource-servers/<%= s.id %>/exchange-policies/<%= p.id %>/remove">remove →</a>
+        <button class="maha-focus maha-button" type="submit">save policy</button>
+        <a class="maha-focus maha-button maha-button--ghost" href="/admin/resource-servers/<%= s.id %>/exchange-policies/<%= p.id %>/remove">remove →</a>
       </div>
     </form>
     <% }); %>
@@ -153,11 +153,11 @@
       <input id="actor_client_id" name="actor_client_id" type="url" value="<%= policyForm.actorClientId %>" required>
       <label for="scopes">Scopes (space-separated)</label>
       <input id="scopes" name="scopes" type="text" value="<%= policyForm.scopes %>" required>
-      <div class="actions"><button type="submit">add policy</button></div>
+      <div class="actions"><button class="maha-focus maha-button" type="submit">add policy</button></div>
     </form>
     <% } %>
     </details>
 
     <h2>Remove</h2>
-    <p><a class="ghost" href="/admin/resource-servers/<%= s.id %>/remove">remove this server →</a></p>
+    <p><a class="maha-focus maha-button maha-button--ghost" href="/admin/resource-servers/<%= s.id %>/remove">remove this server →</a></p>
 <%- include('_foot') %>

@@ -5,8 +5,8 @@
       <form method="POST" action="/admin/registered-clients/<%= encodeURIComponent(p.client.clientId) %>/remove">
         <input type="hidden" name="csrf_token" value="<%= csrfToken %>">
         <div class="actions">
-          <button type="submit" class="danger">yes, remove it</button>
-          <a class="ghost" href="/admin/registered-clients/<%= encodeURIComponent(p.client.clientId) %>">cancel</a>
+          <button class="maha-focus maha-button maha-button--danger" type="submit">yes, remove it</button>
+          <a class="maha-focus maha-button maha-button--ghost" href="/admin/registered-clients/<%= encodeURIComponent(p.client.clientId) %>">cancel</a>
         </div>
       </form>
     </div>

@@ -1,0 +1,260 @@
+/* Asterism's own styles, on top of @mahasamuha/theme (served at /assets/theme):
+   the package supplies fonts, tokens and the maha-* components (button, banner,
+   status glyph and badge, empty state, site nav, lockup). This file holds the
+   page-level colours (the package's light-dark() covers components only), the
+   base element rules, and asterism's own layout and pages. */
+
+/* Tokens the package lacks, plus page-level role colours. Shared tokens
+   (--surface-page, --text-*, --info-solid, ...) come from the package. */
+:root {
+  --surface-raised: var(--maha-paper);
+  --border-strong: var(--maha-divider-strong);
+  --control-bg: var(--maha-paper);
+  --shadow-hairline: 0 0 0 1px rgba(0, 0, 0, 0.05) inset;
+  --shadow-panel: 0 24px 60px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.05) inset;
+  --gutter: 56px;
+}
+
+/* The dark variant: flat ink with paper text, white at 4-8% for raised
+   surfaces, status -solid colors as text on ink. <html data-color-scheme="auto">
+   sets color-scheme for the package components; these are the page-level roles. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface-page: var(--maha-ink);
+    --surface-inset: rgba(255, 255, 255, 0.06);
+    --surface-raised: rgba(255, 255, 255, 0.04);
+    --text-heading: var(--maha-paper);
+    --text-body: rgba(255, 255, 255, 0.7);
+    --text-muted: rgba(255, 255, 255, 0.55);
+    --text-disabled: rgba(255, 255, 255, 0.35);
+    --border-hairline: rgba(255, 255, 255, 0.1);
+    --border-strong: rgba(255, 255, 255, 0.12);
+    --border-control: rgba(255, 255, 255, 0.4);
+    --control-bg: rgba(255, 255, 255, 0.04);
+    --fill-disabled: rgba(255, 255, 255, 0.08);
+    --focus-ring: oklch(0.66 0.13 265);
+    --action-primary-bg: var(--maha-paper);
+    --action-primary-fg: var(--maha-ink);
+    --shadow-hairline: 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+    --shadow-panel: 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+  }
+}
+
+@media (max-width: 720px) {
+  :root { --gutter: 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--surface-page);
+  color: var(--text-body);
+  font-family: var(--maha-font);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Focus: a 2px focus-ring outline at 2px offset on keyboard focus. */
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* ---- Header: the package SiteNav (.maha-site-nav), made full-bleed to the
+   page gutter and wrapping on narrow screens. The logout form's button
+   (.maha-site-nav__link on a <button>) is reset to look like a link. ---- */
+.maha-site-nav { flex-wrap: wrap; gap: 12px 32px; padding: 20px var(--gutter); }
+.maha-lockup { --maha-lockup-gap: 14px; color: var(--text-heading); text-decoration: none; }
+.maha-lockup picture, .maha-lockup img { display: block; flex-shrink: 0; }
+.maha-lockup .product { margin: 0; padding-left: 14px; border-left: 1px solid var(--border-strong); line-height: 1; }
+.maha-site-nav__links { flex-wrap: wrap; gap: 8px 32px; margin-left: auto; }
+.maha-site-nav__link:hover { opacity: 1; }
+.maha-site-nav__links form { display: contents; }
+.maha-site-nav__links button { background: none; border-width: 0 0 1.5px; font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; }
+@media (max-width: 720px) {
+  .maha-site-nav__links { margin-left: 0; width: 100%; gap: 8px 20px; }
+}
+
+/* ---- Page bodies. wide: admin and lists. narrow: a centered panel for
+   sign-in, consent and other single-task pages. ---- */
+main { padding: 48px var(--gutter) 96px; }
+main.wide { max-width: 1100px; }
+main.narrow { max-width: calc(480px + 2 * var(--gutter)); margin: 0 auto; padding-top: 64px; }
+@media (max-width: 720px) { main { padding-top: 32px; } main.narrow { padding-top: 32px; } }
+
+/* A floating panel (--maha-radius-panel, --shadow-panel). */
+.panel {
+  background: var(--surface-raised);
+  border-radius: 14px;
+  box-shadow: var(--shadow-panel);
+  padding: 32px;
+}
+.panel > :last-child { margin-bottom: 0; }
+@media (max-width: 720px) { .panel { padding: 24px 20px; } }
+
+/* A tile: an inset hairline instead of a border. */
+.card {
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-hairline);
+  border-radius: 8px;
+  padding: 24px;
+  margin-bottom: 16px;
+}
+.card > :last-child { margin-bottom: 0; }
+@media (max-width: 720px) { .card { padding: 16px; } }
+
+/* ---- Type. ---- */
+.eyebrow, th, .tag {
+  font-family: var(--maha-font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: var(--maha-tracking-mono);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.eyebrow { margin: 0 0 12px; }
+
+h1, h2, h3 { color: var(--text-heading); font-weight: 500; }
+h1 { font-size: 36px; line-height: 1.15; letter-spacing: var(--maha-tracking-tight); margin: 0 0 32px; overflow-wrap: anywhere; }
+.narrow h1 { font-size: 24px; line-height: 1.25; letter-spacing: 0; margin-bottom: 16px; }
+h2 { font-size: 24px; line-height: 1.25; margin: 48px 0 16px; }
+.card h2:first-child, .panel h2:first-child { margin-top: 0; }
+.panel h2 { font-size: 17px; margin: 32px 0 12px; }
+@media (max-width: 720px) { h1 { font-size: 28px; } }
+
+p { margin: 0 0 12px; }
+a { color: var(--text-heading); text-underline-offset: 3px; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 1.5px; }
+strong { color: var(--text-heading); font-weight: 500; }
+.muted, .caption { color: var(--text-muted); }
+.caption { font-size: 13px; }
+ul { padding-left: 20px; margin: 0 0 16px; }
+li { margin-bottom: 6px; }
+
+code, pre { font-family: var(--maha-font-mono); font-size: 13px; }
+code { overflow-wrap: anywhere; color: var(--text-heading); }
+pre { margin: 0; white-space: pre-wrap; word-break: break-word; background: var(--surface-inset); padding: 12px; border-radius: 4px; }
+
+/* ---- Forms (TextField, Checkbox). Control edges use border-control, never
+   the decorative hairline. ---- */
+form { margin: 0; }
+label { display: block; margin: 16px 0 6px; font-size: 13px; font-weight: 500; color: var(--text-heading); }
+label:first-of-type { margin-top: 0; }
+input[type="text"], input[type="password"], textarea {
+  width: 100%;
+  max-width: 560px;
+  padding: 9px 12px;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text-heading);
+  background: var(--control-bg);
+  border: 1px solid var(--border-control);
+  border-radius: 8px;
+}
+input::placeholder { color: var(--text-muted); }
+textarea { display: block; resize: vertical; font-family: var(--maha-font-mono); font-size: 13px; }
+input[aria-invalid="true"] { border-color: var(--error-solid); box-shadow: 0 0 0 1px var(--error-solid) inset; }
+.help { margin: 6px 0 0; font-size: 12px; line-height: 1.45; color: var(--text-muted); }
+
+label.inline { display: flex; align-items: flex-start; gap: 10px; margin: 12px 0 0; font-weight: 400; color: var(--text-heading); font-size: 14px; line-height: 1.45; cursor: pointer; }
+input[type="checkbox"] {
+  appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+}
+input[type="checkbox"]:checked { background: var(--action-primary-bg); border-color: var(--action-primary-bg); }
+input[type="checkbox"]:checked::after { content: "✓"; color: var(--action-primary-fg); font-size: 11px; line-height: 1; }
+
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-top: 24px; }
+.actions.end { justify-content: flex-end; }
+
+/* ---- Buttons, banners, glyphs, badges and empty states are the package's
+   (.maha-button, .maha-banner, .maha-status-glyph, .maha-status-badge,
+   .maha-empty-state). Local additions only. The package sets sizes inline from
+   React; asterism's CSP has no inline styles, so they are set here. ---- */
+.full-width { width: 100%; justify-content: center; }
+td .maha-button--ghost { padding: 0; }
+.maha-status-glyph { --maha-size: 16px; --maha-glyph-size: 11px; }
+.glyph-lg { --maha-size: 32px; --maha-glyph-size: 20px; margin-bottom: 20px; }
+.maha-banner { margin: 0 0 16px; overflow-wrap: anywhere; }
+.maha-banner__body ul { margin: 0; padding-left: 18px; }
+.maha-banner__body li { margin: 0; }
+.maha-status-badge { margin: 2px 12px 2px 0; }
+.maha-empty-state__title, .maha-empty-state__body { margin: 0; }
+
+/* Tag: neutral metadata (a scope's flags) as a mono label on a hairline. */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  box-shadow: var(--shadow-hairline);
+  margin: 2px 4px 2px 0;
+  white-space: nowrap;
+}
+
+/* ---- Tables: mono heads, hairline rows. Wrapped so a narrow screen scrolls
+   the table, not the page. ---- */
+.table-wrap { overflow-x: auto; margin-bottom: 16px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 12px 16px 12px 0; border-bottom: 1px solid var(--border-hairline); vertical-align: top; }
+th { border-bottom-color: var(--border-strong); padding-top: 0; white-space: nowrap; }
+td { font-size: 14px; }
+td:last-child, th:last-child { padding-right: 0; }
+td.nowrap, td code { white-space: nowrap; }
+td code { overflow-wrap: normal; }
+td.col-server { min-width: 240px; }
+td.col-server code { white-space: normal; overflow-wrap: normal; word-break: break-all; }
+details summary { cursor: pointer; color: var(--text-heading); }
+details[open] summary { margin-bottom: 8px; }
+details .muted { margin: 8px 0 4px; }
+details.section { margin-top: 48px; }
+details.section > summary h2 { display: inline; margin: 0; }
+details.section > summary .muted { margin: 0 0 0 8px; }
+
+/* ---- Page-specific pieces. ---- */
+.eyebrow.back { margin-bottom: 16px; }
+.eyebrow.back a { color: inherit; text-decoration: none; }
+.eyebrow.back a:hover { color: var(--text-heading); }
+.lead-action { margin-bottom: 32px; }
+.pager { display: flex; align-items: center; gap: 24px; margin-top: 16px; }
+
+/* Overview tiles. */
+.nav-list { list-style: none; padding: 0; margin: 0 0 24px; display: grid; gap: 12px; }
+.nav-list li { margin: 0; }
+.nav-list a { display: block; padding: 20px 24px; border-radius: 8px; background: var(--surface-raised); box-shadow: var(--shadow-hairline); text-decoration: none; transition: box-shadow var(--dur-fast); }
+.nav-list a:hover { box-shadow: 0 0 0 1.5px var(--text-muted) inset; }
+.nav-list .title { display: block; font-size: 17px; font-weight: 500; color: var(--text-heading); margin-bottom: 4px; }
+.nav-list .sub { display: block; font-size: 13px; color: var(--text-muted); }
+
+/* Consent: who is asking, then a hairline list of what they get. */
+.client-logo { display: block; max-height: 40px; max-width: 160px; margin-bottom: 20px; }
+.facts { margin: 0 0 20px; }
+.facts p { margin: 0 0 4px; font-size: 13px; color: var(--text-muted); }
+/* The permissions are what the user is deciding on, so they sit in their own
+   inset block, larger and heavier than everything around them. */
+.grant-box { margin: 0 0 20px; padding: 20px; border-radius: 8px; background: var(--surface-inset); }
+.grant-box .eyebrow { margin-bottom: 8px; }
+.grant-lead { margin: 0 0 4px; color: var(--text-body); }
+.scope-list { list-style: none; padding: 0; margin: 0; }
+.scope-list li { margin: 0; padding: 12px 0; border-bottom: 1px solid var(--border-strong); font-size: 16px; font-weight: 500; line-height: 1.4; color: var(--text-heading); }
+.scope-list li:last-child { border-bottom: 0; padding-bottom: 0; }
+
+/* Device codes, set in mono so similar characters stay distinct. */
+.user-code { margin: 0 0 20px; font-family: var(--maha-font-mono); font-size: 32px; font-weight: 500; letter-spacing: 0.15em; color: var(--text-heading); }
+input.code-entry { font-family: var(--maha-font-mono); font-size: 22px; letter-spacing: 0.15em; text-align: center; text-transform: uppercase; max-width: none; }

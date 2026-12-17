@@ -9,11 +9,11 @@
    var _items = typeof items !== "undefined" && items ? items : null;
    var _text = typeof text !== "undefined" ? text : null;
    var _title = typeof title !== "undefined" ? title : null; -%>
-<div class="banner <%= _status %>" role="<%= _loud ? 'alert' : 'status' %>">
-  <span class="glyph <%= _status %>" aria-hidden="true"><%= _glyphs[_status] %></span>
-  <div>
-    <% if (_title) { %><p class="title"><%= _title %></p><% } %>
-    <% if (_items) { %><div class="text"><ul><% _items.forEach(function (i) { %><li><%= i %></li><% }); %></ul></div><% } %>
-    <% if (_text) { %><p class="text"><%= _text %></p><% } %>
+<div class="maha-banner maha-banner--<%= _status %>" role="<%= _loud ? 'alert' : 'status' %>">
+  <span class="maha-banner__glyph"><span class="maha-status-glyph maha-status-glyph--<%= _status %>" aria-hidden="true"><%= _glyphs[_status] %></span></span>
+  <div class="maha-banner__content">
+    <% if (_title) { %><div class="maha-banner__title"><%= _title %></div><% } %>
+    <% if (_items) { %><div class="maha-banner__body"><ul><% _items.forEach(function (i) { %><li><%= i %></li><% }); %></ul></div><% } %>
+    <% if (_text) { %><div class="maha-banner__body"><%= _text %></div><% } %>
   </div>
 </div>
