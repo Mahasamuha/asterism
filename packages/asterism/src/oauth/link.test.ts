@@ -122,6 +122,9 @@ describe("beginLink", () => {
     expect(r.text).toContain("Continuing to Test MCP to link your account");
     const target = metaRefreshUrl(r.text);
     expect(r.text).toContain(`<a class="maha-focus maha-button" href="${target.replaceAll("&", "&amp;")}">Continue</a>`);
+    // A spinner while the refresh runs; Continue sits in the fallback block CSS reveals after a delay.
+    expect(r.text).toContain('class="maha-spinner link-redirect-spinner" role="status"');
+    expect(r.text).toMatch(/<div class="link-redirect-fallback">\s*<p class="actions"><a class="maha-focus maha-button"/);
     const loc = new URL(target);
     expect(loc.origin + loc.pathname).toBe("https://backend.example.test/link");
     expect(loc.searchParams.get("tenant")).toBe("a");

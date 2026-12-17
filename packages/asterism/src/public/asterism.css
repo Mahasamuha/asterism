@@ -196,6 +196,14 @@ td .maha-button--ghost { padding: 0; }
 .maha-status-badge { margin: 2px 12px 2px 0; }
 .maha-empty-state__title, .maha-empty-state__body { margin: 0; }
 
+/* Link redirect page: the meta refresh normally navigates at once, so show a
+   spinner and reveal the Continue fallback only if the page is still here after
+   a few seconds. visibility (not display) animates discretely, and keeps the
+   layout from jumping when it appears. */
+.link-redirect-spinner { --maha-size: 32px; --maha-border: 3px; margin-bottom: 20px; }
+.link-redirect-fallback { visibility: hidden; animation: link-redirect-reveal 0s 2s forwards; }
+@keyframes link-redirect-reveal { to { visibility: visible; } }
+
 /* Tag: neutral metadata (a scope's flags) as a mono label on a hairline. */
 .tag {
   display: inline-flex;
