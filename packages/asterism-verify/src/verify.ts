@@ -4,7 +4,7 @@ import { createLinkHelper, type LinkHelper } from "./link.js";
 
 /** Configuration for `createVerifier` and the Express helpers. */
 export interface VerifierConfig {
-  /** The asterism proxy's issuer URL (its `ISSUER_URL`). Tokens must carry exactly this `iss`. */
+  /** asterism's issuer URL (its `ISSUER_URL`). Tokens must carry exactly this `iss`. */
   issuer: string;
   /** This server's resource identifier, exactly one. Tokens must carry exactly this string as `aud`. */
   audience: string;
@@ -145,7 +145,7 @@ interface TokenType {
 }
 
 // RFC 9068 §4: an access token's typ is "at+jwt" (case-insensitive, optionally the full media
-// type). A missing typ is accepted (proxies before this release did not set it).
+// type). A missing typ is accepted (earlier asterism releases did not set it).
 const ACCESS_TOKEN: TokenType = { pattern: /^(?:application\/)?at\+jwt$/i, required: false, name: "at+jwt", audienceClaim: "aud" };
 // Link state has always carried a typ, so a missing one is rejected.
 const LINK_STATE: TokenType = { pattern: /^(?:application\/)?link-state\+jwt$/i, required: true, name: "link-state+jwt", audienceClaim: "resource" };

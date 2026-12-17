@@ -1,11 +1,11 @@
 services:
-  asterism-proxy:
+  asterism:
     build:
       context: .
-      dockerfile: packages/proxy/Dockerfile
+      dockerfile: packages/asterism/Dockerfile
     ports:
       - "3000:3000"
-    # Deliberately no `env_file: .env`: that would hand the proxy everything in
+    # Deliberately no `env_file: .env`: that would hand asterism everything in
     # .env, including POSTGRES_PASSWORD as its own variable. Each key below is
     # passed through from .env (or the shell) only if set there, so unset
     # optional settings stay unset. A new setting must be added to this list.

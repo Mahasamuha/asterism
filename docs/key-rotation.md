@@ -1,7 +1,7 @@
 # Signing key rotation
 
-The proxy signs every access token with an EC P-256 (ES256) key stored in the
-`signing_keys` table (`packages/proxy/prisma/schema.prisma`, `SigningKey`
+asterism signs every access token with an EC P-256 (ES256) key stored in the
+`signing_keys` table (`packages/asterism/prisma/schema.prisma`, `SigningKey`
 model). This document describes how rotation works and how to trigger it —
 written while the design (T4) is still fresh, per the plan's own instruction.
 
@@ -11,7 +11,7 @@ Exactly one key is ever *active* at a time (`retiredAt IS NULL`). Any number
 of keys can be *retired* (`retiredAt` set) while still being published in
 JWKS, for a bounded grace period after retirement.
 
-- **Signing** (`packages/proxy/src/crypto/signing-keys.ts`,
+- **Signing** (`packages/asterism/src/crypto/signing-keys.ts`,
   `getSigningKeyForSigning()`) always uses the one active key. This is the
   *only* function in the codebase that reads `privateJwk` out of the
   database — every other signing-key query selects `{ kid: true }` or
@@ -44,18 +44,18 @@ JWKS, for a bounded grace period after retirement.
 
 There's no scheduled/automatic rotation and no HTTP endpoint for it —
 rotation is an operator action, run through a CLI that uses the same
-`DATABASE_URL` as the proxy.
+`DATABASE_URL` as asterism.
 
 From a checkout:
 
 ```
-pnpm --filter @mcp-auth/proxy rotate-signing-key
+pnpm --filter @mahasamuha/asterism rotate-signing-key
 ```
 
 In the production container (no tsx, no `src/`), use the `asterism-cli` wrapper around the compiled build:
 
 ```
-docker compose exec asterism-proxy asterism-cli rotate-signing-key
+docker compose exec asterism asterism-cli rotate-signing-key
 ```
 
 The CLI prints the new and retired key ids (`kid`) and never any key
@@ -68,7 +68,7 @@ If a private key may have leaked, add `--compromised` (see
 [Suspected compromise](#when-to-rotate)):
 
 ```
-docker compose exec asterism-proxy asterism-cli rotate-signing-key --compromised
+docker compose exec asterism asterism-cli rotate-signing-key --compromised
 ```
 
 That deletes every existing key row in the same transaction instead of
@@ -96,8 +96,8 @@ Startup note above still describes the original single-instance assumption.
   key itself may have leaked. A plain rotation is enough if only a *token* was
   stolen, but it is not enough if the key was exposed (database dump, backup,
   host access). Rotation alone does *not* invalidate anything already signed
-  with the old key, and the proxy's 15-minute access-token lifetime only
-  bounds tokens the proxy itself issued. Someone holding the private key can
+  with the old key, and asterism's 15-minute access-token lifetime only
+  bounds tokens asterism itself issued. Someone holding the private key can
   mint new tokens with any `exp` they like, and those are accepted for as long
   as a verifier trusts the old key: the 2-hour `RETIRED_KEY_RETENTION_MS`
   window, plus up to another hour for resource servers that cached the JWKS
@@ -106,7 +106,7 @@ Startup note above still describes the original single-instance assumption.
 
   For a leaked key, rotate with `--compromised`. It deletes the old key (and
   any other retired key, since a database exposure leaks all of them) at once,
-  so the proxy stops publishing them and nothing signed by them can verify
+  so asterism stops publishing them and nothing signed by them can verify
   against a fresh JWKS. The cost is that every access token currently in
   circulation is rejected immediately, legitimate ones included; clients
   recover by using their refresh tokens, so users should see at most a failed
@@ -125,7 +125,7 @@ Startup note above still describes the original single-instance assumption.
   If the database itself was exposed, also rotate the other secrets that live
   in or alongside it: `COOKIE_SECRET` (this signs the session and CSRF cookies, so
   every user is signed out) and the upstream OIDC client secret (change it at
-  the identity provider and in the proxy's environment). The upstream OIDC
+  the identity provider and in asterism's environment). The upstream OIDC
   refresh tokens stored in plaintext on user rows are exposed too; revoke them
   at the identity provider if it offers a way.
 

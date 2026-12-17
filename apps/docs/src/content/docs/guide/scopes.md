@@ -54,7 +54,7 @@ This emits `resource_name` and an `asterism_scopes` member, an extension to RFC 
 }
 ```
 
-Each [`ResourceScope`](/asterism-proxy/api/interfaces/resourcescope/) is at one of three levels, and the levels nest:
+Each [`ResourceScope`](/asterism/api/interfaces/resourcescope/) is at one of three levels, and the levels nest:
 
 | Level | In `scopes_supported` | Kept for refresh | Fresh sign-in |
 | --- | --- | --- | --- |
@@ -66,12 +66,12 @@ Each [`ResourceScope`](/asterism-proxy/api/interfaces/resourcescope/) is at one 
 
 - `scopes_supported` is derived: exactly the scopes that are neither `stepUp` nor `freshSignIn`, in order, then `offline_access` when `offlineAccess` is set.
 - `stepUp`, `shortLived` and `freshSignIn` are omitted from the output when false. asterism applies the implications, so `freshSignIn: true` alone is enough.
-- `offlineAccess: true` adds `offline_access` to `scopes_supported`. The proxy issues refresh tokens only to clients that ask for it, and Claude.ai asks for exactly what is listed, so set it unless every connection should end when its access token expires. It is the proxy's scope, not yours: it never appears in `asterism_scopes`, and declaring `offline_access` or `openid` in `scopes` throws.
+- `offlineAccess: true` adds `offline_access` to `scopes_supported`. asterism issues refresh tokens only to clients that ask for it, and Claude.ai asks for exactly what is listed, so set it unless every connection should end when its access token expires. It is asterism's scope, not yours: it never appears in `asterism_scopes`, and declaring `offline_access` or `openid` in `scopes` throws.
 - `scopes` and `scopesSupported` are alternatives; passing both throws.
 
 ### Validation
 
-Options are validated when the handler is created, with the same rules the proxy applies when it fetches your metadata, so a document the proxy would refuse fails at startup instead:
+Options are validated when the handler is created, with the same rules asterism applies when it fetches your metadata, so a document asterism would refuse fails at startup instead:
 
 - Scope names are RFC 6749 scope tokens (printable ASCII; no whitespace, `"` or backslash; not empty), unique, at most 50 per list. `scopesSupported` may not list `openid`.
 - Each description is a non-empty string of at most 300 characters.
@@ -100,4 +100,4 @@ A missing scope answers 403 with:
 WWW-Authenticate: Bearer realm="<aud>", resource_metadata="<url>", error="insufficient_scope", scope="admin"
 ```
 
-(RFC 6750 section 3.1) and a JSON `{ error, error_description }` body. [`sendInsufficientScope`](/asterism-proxy/api/functions/sendinsufficientscope/) throws on a scope string that is not an RFC 6749 scope token.
+(RFC 6750 section 3.1) and a JSON `{ error, error_description }` body. [`sendInsufficientScope`](/asterism/api/functions/sendinsufficientscope/) throws on a scope string that is not an RFC 6749 scope token.

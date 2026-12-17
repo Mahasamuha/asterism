@@ -17,8 +17,8 @@ import {
   type AuthenticatedRequest,
   type VerifierConfig,
 } from "./index.js";
-import { jwksOf, makeEs256Key, type TestKey } from "../../proxy/src/test-helpers/keys.js";
-import { startRouteServer, type RouteServer } from "../../proxy/src/test-helpers/servers.js";
+import { jwksOf, makeEs256Key, type TestKey } from "../../asterism/src/test-helpers/keys.js";
+import { startRouteServer, type RouteServer } from "../../asterism/src/test-helpers/servers.js";
 
 const NOW_MS = Date.UTC(2030, 0, 1, 12);
 const NOW = NOW_MS / 1000;
@@ -294,7 +294,7 @@ describe("buildProtectedResourceMetadata", () => {
     expect(build({ scopes: [scope()], offlineAccess: false }).scopes_supported).toEqual(["read"]);
   });
 
-  it("P1 rejects the proxy's protocol scopes as declared scopes", () => {
+  it("P1 rejects asterism's protocol scopes as declared scopes", () => {
     expect(() => build({ scopes: [scope({ name: "offline_access" })] })).toThrow(/reserved.*offlineAccess: true/);
     expect(() => build({ scopes: [scope({ name: "openid" })] })).toThrow(/reserved/);
   });
@@ -317,7 +317,7 @@ describe("buildProtectedResourceMetadata", () => {
     expect(() => build({ scopes: [scope({ description: "x".repeat(300) })] })).not.toThrow();
   });
 
-  it("P1 holds scope names to the RFC 6749 scope-token grammar the proxy enforces", () => {
+  it("P1 holds scope names to the RFC 6749 scope-token grammar asterism enforces", () => {
     for (const bad of ["café", "a\u0000b", "a\u007fb", "a\u200bb", "😀", "a\u00a0b"]) {
       expect(() => build({ scopes: [scope({ name: bad })] })).toThrow(/Invalid scope/);
       expect(() => build({ scopesSupported: [bad] })).toThrow(/Invalid scope/);
@@ -333,7 +333,7 @@ describe("buildProtectedResourceMetadata", () => {
     expect(() => build({ resourceName: "Café 😀", scopes: [scope({ description: "Lé café 😀" })] })).not.toThrow();
   });
 
-  it("P1 applies the proxy's limits to scopesSupported", () => {
+  it("P1 applies asterism's limits to scopesSupported", () => {
     expect(() => build({ scopesSupported: ["openid"] })).toThrow(/reserved/);
     expect(() => build({ scopesSupported: ["a", "a"] })).toThrow(/Duplicate/);
     const many = (n: number) => Array.from({ length: n }, (_, i) => `s${i}`);

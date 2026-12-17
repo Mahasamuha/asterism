@@ -20,7 +20,7 @@ const MAX_JWKS_BYTES = 256 * 1024;
 const MAX_DISCOVERY_BYTES = 64 * 1024;
 
 // Used when the JWKS response carries no usable Cache-Control: max-age. Matches the
-// proxy's own `max-age=3600` (docs/key-rotation.md), which the retired-key
+// asterism's own `max-age=3600` (docs/key-rotation.md), which the retired-key
 // retention window is sized against.
 const DEFAULT_TTL_MS = 60 * 60 * 1000;
 
@@ -47,7 +47,7 @@ const FETCH_TIMEOUT_MS = 10_000;
 
 /** RFC 8414 §3.1: the well-known segment goes between host and path, so
  * `https://h/tenant` is discovered at `https://h/.well-known/oauth-authorization-server/tenant`.
- * A bare-origin issuer (what the proxy uses) gets the plain path. */
+ * A bare-origin issuer (what asterism uses) gets the plain path. */
 function discoveryUrl(issuer: string): string {
   const { origin, pathname } = new URL(issuer);
   return `${origin}/.well-known/oauth-authorization-server${pathname.replace(/\/+$/, "")}`;

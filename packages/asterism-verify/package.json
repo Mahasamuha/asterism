@@ -1,7 +1,7 @@
 {
   "name": "@mahasamuha/asterism-verify",
   "version": "0.4.0",
-  "description": "Verify asterism-proxy JWT access tokens in an MCP resource server: JWKS caching, single-audience checks, and RFC 9728 Express helpers",
+  "description": "Verify asterism JWT access tokens in an MCP resource server: JWKS caching, single-audience checks, and RFC 9728 Express helpers",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -22,7 +22,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Mahasamuha/asterism-proxy.git",
+    "url": "git+https://github.com/Mahasamuha/asterism.git",
     "directory": "packages/asterism-verify"
   },
   "keywords": [

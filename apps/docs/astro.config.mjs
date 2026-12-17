@@ -5,17 +5,17 @@ import { defineConfig } from 'astro/config';
 import starlightLinksValidator from 'starlight-links-validator';
 import starlightTypeDoc, { typeDocSidebarGroup } from 'starlight-typedoc';
 
-// Published to GitHub Pages at https://mahasamuha.github.io/asterism-proxy/ (see .github/workflows/docs.yml).
-// The /asterism-proxy base is deliberate: a future combined site at docs.mahasamuha.dev will serve
-// this one at /asterism-proxy/ unchanged, so absolute links with the base keep working.
+// Published to GitHub Pages at https://mahasamuha.github.io/asterism/ (see .github/workflows/docs.yml).
+// The /asterism base is deliberate: a future combined site at docs.mahasamuha.dev will serve
+// this one at /asterism/ unchanged, so absolute links with the base keep working.
 export default defineConfig({
   site: 'https://mahasamuha.github.io',
-  base: '/asterism-proxy',
+  base: '/asterism',
   integrations: [
     starlight({
       title: 'asterism-verify',
       description: 'Verifying asterism access tokens in an MCP resource server',
-      social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/Mahasamuha/asterism-proxy' }],
+      social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/Mahasamuha/asterism' }],
       customCss: ['./src/styles/custom.css'],
       plugins: [
         // Fails the build on broken internal links and anchors.

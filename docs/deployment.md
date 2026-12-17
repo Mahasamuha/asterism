@@ -38,7 +38,7 @@ that sets its own `X-Request-Id` will see asterism's value on the response, not 
 
 ## TLS and HSTS
 
-Run the proxy behind TLS and set `ISSUER_URL` to its public `https://` URL. When
+Run asterism behind TLS and set `ISSUER_URL` to its public `https://` URL. When
 `ISSUER_URL` is https the server sends `Strict-Transport-Security: max-age=31536000`
 on every response; it sends none for an http issuer. Every response also carries a
 strict `Content-Security-Policy`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`
@@ -143,7 +143,7 @@ value with 403. Wrong guesses are throttled per IP like login (5 per 15 minutes,
 then 429).
 
 If `SETUP_TOKEN` is unset, `/setup` is open to whoever reaches a fresh instance
-first, and the proxy logs a warning at startup for as long as no account exists.
+first, and asterism logs a warning at startup for as long as no account exists.
 Complete setup before exposing the instance in that case. Once an account exists
 `/setup` is a 404 and the token is no longer used. Like the other settings it must
 be listed under `environment:` in `docker-compose.yml` (it already is).
@@ -227,14 +227,14 @@ MCP servers describe themselves; asterism stores only your policy for them.
 - **The server publishes its metadata** at its RFC 9728 protected-resource metadata
   URL. Besides the standard members it carries an `asterism_scopes` list with each
   scope's `name`, `description` (shown on the consent page) and the optional flags
-  `short_lived`, `step_up` and `fresh_sign_in` (see "Scope levels" below). `authorization_servers` must include this proxy's
+  `short_lived`, `step_up` and `fresh_sign_in` (see "Scope levels" below). `authorization_servers` must include asterism's
   `ISSUER_URL`, and `resource` must equal the identifier exactly.
 - **Text is checked.** `resource_name` and scope descriptions are shown to users and
   admins, so a document is refused if either contains control characters, format
   characters (bidi overrides, zero-width characters and the like) or line and
   paragraph separators. A server also cannot declare the scope names
-  `offline_access` or `openid`; they are reserved for the proxy.
-- **Refresh tokens need `offline_access` in `scopes_supported`.** The proxy issues a
+  `offline_access` or `openid`; they are reserved for asterism.
+- **Refresh tokens need `offline_access` in `scopes_supported`.** asterism issues a
   refresh token only when the client asks for `offline_access`, and clients such as
   Claude.ai request exactly what `scopes_supported` lists. A server that wants its
   users to stay connected lists `offline_access` there (asterism-verify:
@@ -296,7 +296,7 @@ MCP servers describe themselves; asterism stores only your policy for them.
   refresh that no longer widens clears the pending document. Approving a server
   always takes the document you were shown. Changes to `resource_name` or the order of
   scopes never wait; asterism shows your display name, not the server's.
-- **Metadata stays fresh in the background.** Every 60 seconds the proxy refetches
+- **Metadata stays fresh in the background.** Every 60 seconds asterism refetches
   servers whose cached copy has expired or was never stored (lifetime from
   `Cache-Control`, clamped), up to 4 at a time, and never on the token path. If a refetch fails, the last good copy
   keeps being used and `resource-server show` reports the error and its age. A
@@ -342,12 +342,12 @@ asterism-cli local-user set-admin <username> on|off
 
 Every change is recorded in the `admin_audit_log` table (actor `cli`, or
 `system:refresh` for a background metadata change; before and after). Every change also sends a Postgres `NOTIFY` (on the `asterism_registry` channel,
-inside the change's transaction) that the running proxy listens for, so a CLI
-change takes effect immediately, without a restart. If the proxy's connection is
+inside the change's transaction) that the running asterism listens for, so a CLI
+change takes effect immediately, without a restart. If asterism's connection is
 lost it reconnects with back-off and reloads the registry once it is back. The
 listener holds its own connection and uses `LISTEN`, which does not survive a
-connection pooler in transaction mode such as PgBouncer: point the proxy's
-`DATABASE_URL` at Postgres directly or at a session-mode pool. `RESOURCE_SERVERS_PATH` is retired: the proxy refuses to start while it is
+connection pooler in transaction mode such as PgBouncer: point asterism's
+`DATABASE_URL` at Postgres directly or at a session-mode pool. `RESOURCE_SERVERS_PATH` is retired: asterism refuses to start while it is
 set. Create the accounts that may later use the admin UI with
 `local-user set-admin`; the flag is only ever set from the CLI.
 
@@ -442,7 +442,7 @@ no group.
   an identity provider that names a claim differently, for example
   `groups=roles,email=mail`. The released claim `X` is read from the upstream claim
   `OIDC_CLAIM_MAP[X]`, or from `X` when unmapped. Empty names and a released name
-  listed twice stop the proxy at startup.
+  listed twice stop asterism at startup.
 - `releaseClaims` (resource server policy, set with `asterism-cli resource-server`): claim names copied
   to the top level of that server's access tokens when the user has them (absent
   and null claims are skipped). Protocol claims (`iss sub aud exp nbf iat jti
@@ -462,7 +462,7 @@ no group.
 - `requireGroups` (scope): a non-empty list; the scope is issued only to a user
   whose `groups` claim (after `OIDC_CLAIM_MAP`) contains at least one entry. It is
   checked when the consent page is opened and again on approval. If it fails, the
-  proxy shows its own error page and does not redirect to the client (a redirect
+  asterism shows its own error page and does not redirect to the client (a redirect
   would tell the client whether the user is in the group); in the device flow the
   code is denied, as for a manual Deny.
 
@@ -472,7 +472,7 @@ group or username claim the identity provider controls.
 
 ## Published image
 
-CI pushes `mahasamuha/asterism-proxy` to Docker Hub (linux/amd64) after the tests
+CI pushes `mahasamuha/asterism` to Docker Hub (linux/amd64) after the tests
 pass:
 
 | Event | Tags |
@@ -485,15 +485,15 @@ Pull requests build the image but don't push it. It logs in as `mahasamuha` with
 organization-level `DOCKERHUB_TOKEN` secret, the same way Constellation publishes
 its relay image.
 
-The entrypoint applies pending Prisma migrations, then starts the proxy. The image
+The entrypoint applies pending Prisma migrations, then starts asterism. The image
 starts with no resource servers: approve each one with
 `asterism-cli resource-server approve` (see "Resource servers" above). A minimal
 compose file for a host behind a TLS-terminating reverse proxy:
 
 ```yaml
 services:
-  asterism-proxy:
-    image: mahasamuha/asterism-proxy:main   # or a release tag
+  asterism:
+    image: mahasamuha/asterism:main   # or a release tag
     ports:
       - "3000:3000"
     environment:
@@ -538,14 +538,14 @@ volumes:
 variables applies here too.
 
 Operator commands run inside the container through `asterism-cli`, for example
-`docker compose exec asterism-proxy asterism-cli deny-client list`.
+`docker compose exec asterism asterism-cli deny-client list`.
 
 ## docker compose
 
-The `asterism-proxy` service receives only the variables listed under `environment:` in
+The `asterism` service receives only the variables listed under `environment:` in
 `docker-compose.yml`, not the whole `.env`, so `POSTGRES_PASSWORD` is available to
 the database service and to the `DATABASE_URL` assembled there, and not as a
-variable in the proxy process. Add any new application setting to that list.
+variable in asterism process. Add any new application setting to that list.
 
 ## Dependencies
 
